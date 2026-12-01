@@ -26,6 +26,13 @@ import {
   normalizeExcludedUnitIds,
   normalizePatternHistory,
 } from '@/lib/engine/patternHistory';
+import {
+  earliestTrialStart,
+  mergeSubscriptionStatus,
+  normalizeSubscriptionStatus,
+  normalizeTrialStartedAt,
+  type SubscriptionStatus,
+} from '@/lib/engine/subscription';
 
 export const USER_APP_DATA_TABLE = 'user_app_data';
 export const USER_PROGRESS_TABLE = 'user_progress';
@@ -55,6 +62,10 @@ export interface UserProgressSnapshot {
   dailyQuestMode: DailyQuestMode;
   /** 自動モードで出題対象外にする単元ID */
   excludedUnitIds: string[];
+  /** 7 日間無料トライアルの開始日時（初回 Google ログイン時の ISO）。未開始は null */
+  trialStartedAt: string | null;
+  /** 'trial' | 'active' | 'expired' */
+  subscriptionStatus: SubscriptionStatus;
   discoveredPatterns: SolutionPattern[];
   patternNotes: PatternNotesMap;
   patternCustomNames: Record<string, string>;
@@ -539,6 +550,8 @@ export function appDataRowToSnapshot(row: UserAppDataRow): UserProgressSnapshot 
     patternHistory: normalizePatternHistory(state.patternHistory),
     dailyQuestMode: normalizeDailyQuestMode(state.dailyQuestMode),
     excludedUnitIds: normalizeExcludedUnitIds(state.excludedUnitIds),
+    trialStartedAt: normalizeTrialStartedAt(state.trialStartedAt),
+    subscriptionStatus: normalizeSubscriptionStatus(state.subscriptionStatus),
     discoveredPatterns: normalizeDiscovered(pickArray(state.discoveredPatterns, row.discovered_patterns)),
     patternNotes,
     patternCustomNames: normalizeStringRecord(
@@ -584,6 +597,8 @@ export function legacyProgressRowToSnapshot(row: UserProgressRow): UserProgressS
     patternHistory: {},
     dailyQuestMode: 'auto',
     excludedUnitIds: [],
+    trialStartedAt: null,
+    subscriptionStatus: 'trial',
     discoveredPatterns: normalizeDiscovered(row.discovered_patterns),
     patternNotes: notesFromOverrides,
     patternCustomNames: {},
@@ -627,6 +642,9 @@ export function mergeProgress(
     // 設定値は「より新しく更新された側」を採用する（端末間で設定が巻き戻らないように）
     dailyQuestMode: localIsNewer ? local.dailyQuestMode : remote.dailyQuestMode,
     excludedUnitIds: localIsNewer ? local.excludedUnitIds : remote.excludedUnitIds,
+    // トライアルは最も早い開始日時・課金状態は active > expired > trial（再開始による延長を防ぐ）
+    trialStartedAt: earliestTrialStart(local.trialStartedAt, remote.trialStartedAt),
+    subscriptionStatus: mergeSubscriptionStatus(local.subscriptionStatus, remote.subscriptionStatus),
     discoveredPatterns: mergeDiscovered(local.discoveredPatterns, remote.discoveredPatterns),
     patternNotes,
     patternCustomNames: mergeStringRecords(local.patternCustomNames, remote.patternCustomNames),

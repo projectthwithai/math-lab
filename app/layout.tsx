@@ -6,6 +6,7 @@ import Navbar from "@/components/layout/Navbar";
 import BottomNav from "@/components/layout/BottomNav";
 import UserStoreHydrator from "@/components/layout/UserStoreHydrator";
 import AppToast from "@/components/layout/AppToast";
+import SubscriptionGate from "@/components/billing/SubscriptionGate";
 import AppThemeProvider from "@/components/layout/ThemeProvider";
 import "./globals.css";
 
@@ -55,6 +56,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               {children}
             </div>
             <BottomNav />
+            <SubscriptionGate />
           </MainTabProvider>
         </AppThemeProvider>
       </body>

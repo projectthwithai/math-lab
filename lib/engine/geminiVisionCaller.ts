@@ -2,9 +2,19 @@
 // Apex Suite: Math Lab - Gemini 3 Vision fallback
 // ==========================================
 // 画像解析・手書き添削は Gemini 3 世代のみ。429 / クォータ超過では
-// 画面を落とさず、次の高スループットモデルへ即座に切り替える。
+// 画面を落とさず、まず「次の API キー」へ即切り替え（GEMINI_API_KEYS ローテーション）、
+// 全キーが上限ならフォールバックモデルへ切り替える。
 
 import { parseLlmJsonObject } from '@/lib/llm/parseLlmJson';
+import {
+  getGeminiApiKeys,
+  isGeminiKeyRejected,
+  isGeminiQuotaExceeded,
+  runGeminiKeyRotation,
+  type GeminiAttemptResult,
+} from '@/lib/llm/geminiKeys';
+
+export { isGeminiQuotaExceeded };
 
 export const GEMINI_3_VISION_MODELS = [
   'gemini-3.8-flash',
@@ -27,12 +37,6 @@ export interface GeminiVisionCallParams {
   timeoutMs?: number;
 }
 
-function getGeminiApiKey(): string | undefined {
-  const key =
-    process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim();
-  return key || undefined;
-}
-
 function stripMarkdownFence(raw: string): string {
   return raw
     .replace(/^\s*```(?:json)?\s*/i, '')
@@ -43,17 +47,6 @@ function stripMarkdownFence(raw: string): string {
 export function extractGeminiJson(raw: string): unknown | null {
   const withoutFence = stripMarkdownFence(raw);
   return parseLlmJsonObject(withoutFence) ?? parseLlmJsonObject(raw);
-}
-
-export function isGeminiQuotaExceeded(status: number, body: string): boolean {
-  if (status === 429) return true;
-  const text = body.toLowerCase();
-  return (
-    text.includes('resource_exhausted') ||
-    text.includes('quota exceeded') ||
-    text.includes('quotaexceeded') ||
-    /\blimit:\s*20\b/.test(text)
-  );
 }
 
 function isAbortError(error: unknown): boolean {
@@ -107,13 +100,14 @@ function buildVisionBody(params: GeminiVisionCallParams): Record<string, unknown
 }
 
 /**
- * Gemini 3 世代を優先順に呼び、429 では次モデルへ即座にフォールバックする。
+ * Gemini 3 世代を優先順に呼ぶ。各モデルで全 API キーを順に試し、
+ * 429 では次のキーへ即切り替え → 全キー上限なら次モデルへフォールバックする。
  * 成功時は ```json フェンスを除いた純粋な JSON オブジェクトを返す。
  */
 export async function callGeminiVisionJson(params: GeminiVisionCallParams): Promise<unknown> {
-  const apiKey = getGeminiApiKey();
-  if (!apiKey) {
-    throw new Error('GEMINI_API_KEY が設定されていません');
+  const keys = getGeminiApiKeys();
+  if (keys.length === 0) {
+    throw new Error('GEMINI_API_KEY（または GEMINI_API_KEYS）が設定されていません');
   }
   if (!params.image.base64) {
     throw new Error('画像データが空です');
@@ -124,82 +118,94 @@ export async function callGeminiVisionJson(params: GeminiVisionCallParams): Prom
   const body = buildVisionBody(params);
   const failures: string[] = [];
 
-  for (const model of GEMINI_3_VISION_MODELS) {
-    const remaining = budgetMs - (Date.now() - started);
-    if (remaining < 4_000) break;
-    const timeoutMs = Math.min(20_000, remaining);
+  const rotation = await runGeminiKeyRotation<unknown>({
+    models: [...GEMINI_3_VISION_MODELS],
+    keys,
+    logLabel: 'gemini-vision',
+    canContinue: () => budgetMs - (Date.now() - started) >= 4_000,
+    attempt: async ({ apiKey, model }): Promise<GeminiAttemptResult<unknown>> => {
+      const remaining = budgetMs - (Date.now() - started);
+      const timeoutMs = Math.min(20_000, remaining);
 
-    let response: Response;
-    try {
-      response = await fetchWithTimeout(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
+      let response: Response;
+      try {
+        response = await fetchWithTimeout(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey,
+            },
+            body: JSON.stringify(body),
           },
-          body: JSON.stringify(body),
-        },
-        timeoutMs
-      );
-    } catch (error) {
-      if (isAbortError(error)) {
-        failures.push(`${model}: 時間内に応答しませんでした`);
-        continue;
+          timeoutMs
+        );
+      } catch (error) {
+        failures.push(
+          isAbortError(error)
+            ? `${model}: 時間内に応答しませんでした`
+            : `${model}: ${error instanceof Error ? error.message : '通信エラー'}`
+        );
+        return { status: 'skip-model' };
       }
-      const message = error instanceof Error ? error.message : '通信エラー';
-      failures.push(`${model}: ${message}`);
-      continue;
-    }
 
-    const raw = await response.text();
-    if (!response.ok) {
-      const message = readGoogleErrorMessage(response.status, raw);
-      if (isGeminiQuotaExceeded(response.status, raw)) {
-        console.info(`[gemini-vision] ${model} がクォータ超過のため次モデルへ切り替えます`);
-        failures.push(`${model}: クォータ超過`);
-        continue;
+      const raw = await response.text();
+      if (!response.ok) {
+        const message = readGoogleErrorMessage(response.status, raw);
+        if (isGeminiQuotaExceeded(response.status, raw)) {
+          failures.push(`${model}: クォータ超過`);
+          return { status: 'quota' };
+        }
+        if (isGeminiKeyRejected(response.status, raw)) {
+          failures.push(`${model}: ${message}`);
+          return { status: 'key-rejected' };
+        }
+        if (response.status === 404 || response.status === 503) {
+          console.info(`[gemini-vision] ${model} は利用できないため次モデルへ切り替えます`);
+          failures.push(`${model}: ${message}`);
+          return { status: 'skip-model' };
+        }
+        console.error('Gemini Vision Error:', message);
+        return { status: 'abort', error: new Error(message) };
       }
-      if (response.status === 404 || response.status === 503) {
-        console.info(`[gemini-vision] ${model} は利用できないため次モデルへ切り替えます`);
-        failures.push(`${model}: ${message}`);
-        continue;
+
+      let payload: { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      try {
+        payload = JSON.parse(raw) as typeof payload;
+      } catch {
+        failures.push(`${model}: 応答 JSON を解析できませんでした`);
+        return { status: 'skip-model' };
       }
-      console.error('Gemini Vision Error:', message);
-      throw new Error(message);
-    }
 
-    let payload: { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-    try {
-      payload = JSON.parse(raw) as typeof payload;
-    } catch {
-      failures.push(`${model}: 応答 JSON を解析できませんでした`);
-      continue;
-    }
+      const text = (payload.candidates?.[0]?.content?.parts ?? [])
+        .map((part) => part.text ?? '')
+        .join('')
+        .trim();
+      if (!text) {
+        failures.push(`${model}: 空の応答`);
+        return { status: 'skip-model' };
+      }
 
-    const text = (payload.candidates?.[0]?.content?.parts ?? [])
-      .map((part) => part.text ?? '')
-      .join('')
-      .trim();
-    if (!text) {
-      failures.push(`${model}: 空の応答`);
-      continue;
-    }
+      const parsed = extractGeminiJson(text);
+      if (!parsed || typeof parsed !== 'object') {
+        failures.push(`${model}: JSON 抽出に失敗`);
+        return { status: 'skip-model' };
+      }
 
-    const parsed = extractGeminiJson(text);
-    if (!parsed || typeof parsed !== 'object') {
-      failures.push(`${model}: JSON 抽出に失敗`);
-      continue;
-    }
+      console.info(`[gemini-vision] ${model} で JSON を生成しました`);
+      return { status: 'ok', value: parsed };
+    },
+  });
 
-    console.info(`[gemini-vision] ${model} で JSON を生成しました`);
-    return parsed;
-  }
+  if (rotation.value !== undefined) return rotation.value;
 
-  const quotaOnly = failures.length > 0 && failures.every((item) => item.includes('クォータ超過'));
-  if (quotaOnly) {
-    throw new Error('利用可能な Gemini 3 世代モデルのクォータを使い切りました。時間をおいて再試行してください。');
+  if (rotation.allQuotaExceeded) {
+    throw new Error(
+      keys.length > 1
+        ? `登録した ${keys.length} 個すべての Gemini API キーと全フォールバックモデルが上限に達しました。時間をおいて再試行してください。`
+        : '利用可能な Gemini 3 世代モデルのクォータを使い切りました。時間をおいて再試行してください。'
+    );
   }
   throw new Error(failures[failures.length - 1] || 'Gemini Vision との通信に失敗しました');
 }

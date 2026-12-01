@@ -15,6 +15,8 @@ import { STREAK_QUEST_GOAL } from '@/data/dailyQuests';
 import { useDailyQuestStore } from '@/lib/store/dailyQuestStore';
 import ThemeToggle from '@/components/layout/ThemeToggle';
 import AuthButton from '@/components/layout/AuthButton';
+import TrialBadge from '@/components/billing/TrialBadge';
+import { useAccessState } from '@/lib/hooks/useAccessState';
 import CloudSyncIndicator from '@/components/layout/CloudSyncIndicator';
 import BrandMark from '@/components/layout/BrandMark';
 import { SUPABASE_BOOTING_HINT } from '@/lib/supabase/config';
@@ -47,7 +49,9 @@ export default function Navbar() {
     (state) => state.quests.filter((quest) => quest.isCompleted).length
   );
   const [authNotice, setAuthNotice] = useState<string | null>(null);
-  const energyCap = maxEnergy ?? DEFAULT_MAX_ENERGY;
+  const access = useAccessState();
+  // プラン別の 1 日あたり Energy（トライアル 150 / 有料 300）。開発者は無制限表示
+  const energyCap = access.dailyEnergy ?? maxEnergy ?? DEFAULT_MAX_ENERGY;
   const isOvercapped = !isDeveloper && energy > energyCap;
 
   const handleSecureLogout = async () => {
@@ -98,6 +102,7 @@ export default function Navbar() {
               <Flame className={`h-3.5 w-3.5 ${streakGrantedToday ? '' : 'opacity-50'}`} />
               {streakDays}日
             </span>
+            <TrialBadge className="hidden sm:inline-flex" />
           </div>
 
           <div className="flex shrink-0 items-center justify-end gap-1.5 text-[11px] font-medium sm:text-xs">
@@ -114,7 +119,7 @@ export default function Navbar() {
                   ? '無限スタミナ (Dev Mode)'
                   : isOvercapped
                     ? 'Energy 限界突破（最大 400）'
-                    : 'Energy（1日 300 / 限界突破 400）'
+                    : `Energy（1日 ${energyCap} / 限界突破 400）`
               }
             >
               <Zap className="h-3.5 w-3.5" />

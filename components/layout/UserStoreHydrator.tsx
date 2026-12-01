@@ -24,6 +24,7 @@ export default function UserStoreHydrator() {
       await useUserStore.persist.rehydrate();
       useUserStore.getState().importLegacyDiscoveredPatterns();
       useUserStore.getState().importLegacyPatternNotes();
+      useUserStore.getState().refreshSubscriptionStatus();
       useUserStore.getState().touchDailyStreakAndEnergy();
       useUserStore.getState().setHasHydrated(true);
 
@@ -40,8 +41,13 @@ export default function UserStoreHydrator() {
     };
 
     void hydrate();
+    // 7 日経過した瞬間にロックへ切り替えるため、トライアル期限を 1 分ごとに再判定する
+    const trialTimer = window.setInterval(() => {
+      useUserStore.getState().refreshSubscriptionStatus();
+    }, 60_000);
     return () => {
       cancelled = true;
+      window.clearInterval(trialTimer);
     };
   }, []);
 

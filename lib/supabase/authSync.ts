@@ -20,6 +20,7 @@ import {
 import { useUserStore } from '@/lib/store/userStore';
 import { useCloudSyncStore } from '@/lib/store/cloudSyncStore';
 import { activateLocalDeveloperFallback, syncDeveloperSession } from '@/lib/auth/developerAccess';
+import { claimDeviceTrial, isDeviceTrialUsedByOtherAccount } from '@/lib/engine/deviceLock';
 
 const RESYNC_ON_VISIBLE_MS = 8_000;
 
@@ -75,6 +76,37 @@ function attachRealtime(user: User): void {
     .subscribe();
 }
 
+/**
+ * クラウド取得（Pull）後に呼ぶ。トライアル開始・期限判定・同一端末の無限トライアル防止を行う。
+ * - 開発者: 何もしない（常にロックなし）
+ * - 有料会員: 端末ロック対象外
+ * - それ以外: 別アカウントがこの端末でトライアル済みなら deviceTrialBlocked = true（ペイウォールへ）
+ *            そうでなければ端末にトライアルの持ち主を記録し、未開始ならトライアルを開始する
+ */
+function applyTrialAndDeviceLock(user: User): void {
+  if (signedInUser?.id !== user.id) return;
+  const store = useUserStore.getState();
+  if (store.isDeveloper) {
+    store.setDeviceTrialBlocked(false);
+    return;
+  }
+
+  store.refreshSubscriptionStatus();
+  const isActiveSubscriber = useUserStore.getState().subscriptionStatus === 'active';
+
+  const blocked = isDeviceTrialUsedByOtherAccount({
+    userId: user.id,
+    isDeveloper: false,
+    isActiveSubscriber,
+  });
+  useUserStore.getState().setDeviceTrialBlocked(blocked);
+  if (blocked || isActiveSubscriber) return;
+
+  claimDeviceTrial(user.id);
+  useUserStore.getState().startTrialIfNeeded();
+  useUserStore.getState().refreshSubscriptionStatus();
+}
+
 async function hydrateFromCloud(user: User): Promise<void> {
   lastPullAt = Date.now();
   await loadUserDataFromCloud(user.id);
@@ -97,7 +129,12 @@ async function handleSignedIn(user: User): Promise<void> {
   pullInflight = hydrateFromCloud(user).finally(() => {
     pullInflight = null;
   });
-  await pullInflight;
+  try {
+    await pullInflight;
+  } finally {
+    // Pull が失敗（オフライン等）しても、端末ロックと期限判定はローカル状態で実施する
+    applyTrialAndDeviceLock(user);
+  }
 }
 
 function handleSignedOut(): void {
@@ -110,7 +147,7 @@ function handleSignedOut(): void {
   resetLocalDataOnSignOut();
   detachRealtime();
   applyDeveloperFromUser(null);
-  useUserStore.setState({ isGuestDemo: false, isDeveloper: false });
+  useUserStore.setState({ isGuestDemo: false, isDeveloper: false, deviceTrialBlocked: false });
   useCloudSyncStore.getState().setLocal();
 }
 

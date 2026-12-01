@@ -11,8 +11,7 @@ import type {
   ScratchpadCorrectionOverall,
   ScratchpadCorrectionResult,
 } from '@/types/mathLab';
-import { resolveRouterUserEmail } from '@/lib/engine/aiRouter';
-import { callGeminiVisionJson } from '@/lib/engine/geminiVisionCaller';
+import { resolveRouterUserEmail, routeLlmVisionJson } from '@/lib/engine/aiRouter';
 import { stripUnicodeEmoji } from '@/lib/utils/stripUnicodeEmoji';
 import { formatAiAnalysisError } from '@/lib/llm/imageAnalysisVision';
 import {
@@ -140,7 +139,8 @@ function blockedResponse(error: string, status: number): Response {
 
 async function correctViaVision(
   image: ParsedImage,
-  context: CorrectionContext
+  context: CorrectionContext,
+  userEmail?: string
 ): Promise<ScratchpadCorrectionResult | { isRelevant: false; error: string }> {
   const isPaper = context.captureSource === 'paper-notebook';
   const userText = JSON.stringify({
@@ -164,7 +164,8 @@ async function correctViaVision(
     },
   });
 
-  const parsed = await callGeminiVisionJson({
+  const parsed = await routeLlmVisionJson({
+    userEmail,
     systemPrompt: buildScratchpadVisionSystemPrompt(isPaper),
     userPrompt: userText,
     image: { mimeType: image.mimeType || 'image/jpeg', base64: image.base64 },
@@ -196,14 +197,14 @@ export async function POST(request: Request): Promise<Response> {
     body = {};
   }
 
-  await resolveRouterUserEmail(request, body.userEmail);
+  const userEmail = await resolveRouterUserEmail(request, body.userEmail);
   const { image, context } = parseIncoming(body);
   if (!image || !image.base64 || image.base64.length > MAX_IMAGE_CHARS) {
     return blockedResponse(HANDWRITING_IRRELEVANT_ERROR, 200);
   }
 
   try {
-    const viaVision = await correctViaVision(image, context);
+    const viaVision = await correctViaVision(image, context, userEmail);
     if (viaVision && 'isRelevant' in viaVision && viaVision.isRelevant === false) {
       return NextResponse.json(viaVision);
     }

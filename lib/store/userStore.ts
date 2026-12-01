@@ -54,6 +54,14 @@ import { isProblemPracticedFromLogs } from '@/lib/engine/customFileProblem';
 import { hasDeveloperPrivileges } from '@/lib/auth/developerAccess';
 import { normalizeDailyQuestMode, normalizeExcludedUnitIds, normalizePatternHistory } from '@/lib/engine/patternHistory';
 import {
+  PAID_DAILY_ENERGY,
+  normalizeSubscriptionStatus,
+  normalizeTrialStartedAt,
+  resolveAccessState,
+  resolveSubscriptionStatus,
+  type SubscriptionStatus,
+} from '@/lib/engine/subscription';
+import {
   findSolutionPatternById,
   getCompletionSummary,
   getWeaknessRadarData,
@@ -70,6 +78,40 @@ function nextMasteredIds(ids: string[]): { clearedPatternIds: string[]; mastered
 
 function stampProgress(): string {
   return new Date().toISOString();
+}
+
+/** プラン別の 1 日あたり Energy（トライアル 150 / 有料 300）。開発者は別途バイパスされるので 300 を返す */
+function dailyEnergyAllowance(state: {
+  isDeveloper: boolean;
+  subscriptionStatus: SubscriptionStatus;
+  trialStartedAt: string | null;
+  deviceTrialBlocked: boolean;
+}): number {
+  return (
+    resolveAccessState({
+      isDeveloper: state.isDeveloper || hasDeveloperPrivileges(),
+      subscriptionStatus: state.subscriptionStatus,
+      trialStartedAt: state.trialStartedAt,
+      deviceTrialBlocked: state.deviceTrialBlocked,
+      now: Date.now(),
+    }).dailyEnergy ?? DEFAULT_MAX_ENERGY
+  );
+}
+
+/** ペイウォールでロック中か（ロック中は Energy を消費する操作を拒否する） */
+function isAccessLocked(state: {
+  isDeveloper: boolean;
+  subscriptionStatus: SubscriptionStatus;
+  trialStartedAt: string | null;
+  deviceTrialBlocked: boolean;
+}): boolean {
+  return resolveAccessState({
+    isDeveloper: state.isDeveloper || hasDeveloperPrivileges(),
+    subscriptionStatus: state.subscriptionStatus,
+    trialStartedAt: state.trialStartedAt,
+    deviceTrialBlocked: state.deviceTrialBlocked,
+    now: Date.now(),
+  }).isLocked;
 }
 
 /** 既に履歴があるパターンだけ isMastered を更新する（手動トグルでは演習日時を捏造しない） */
@@ -293,6 +335,20 @@ interface UserStoreState {
   excludedUnitIds: string[];
   setDailyQuestPrefs: (prefs: { mode: DailyQuestMode; excludedUnitIds: string[] }) => void;
 
+  // --- 無料トライアル / サブスクリプション（trialStartedAt・subscriptionStatus は app_state でクラウド同期） ---
+  /** 初回 Google ログイン時に記録する 7 日間トライアルの開始日時（ISO）。未開始は null */
+  trialStartedAt: string | null;
+  subscriptionStatus: SubscriptionStatus;
+  /** 別アカウントが同じ端末でトライアル済み（端末ローカルの判定。保存・同期しない） */
+  deviceTrialBlocked: boolean;
+  setDeviceTrialBlocked: (blocked: boolean) => void;
+  /** 未開始ならトライアルを今から開始する。開始したら true（有料会員・開発者は何もしない） */
+  startTrialIfNeeded: () => boolean;
+  /** 7 日経過・未課金なら subscriptionStatus を 'expired' に自動更新する */
+  refreshSubscriptionStatus: () => void;
+  /** 課金状態の更新（決済確認後・サーバー同期用）。active にすると当日分の Energy を 300 まで補充する */
+  setSubscriptionStatus: (status: SubscriptionStatus) => void;
+
   // --- 発掘パターン（図鑑 → 単元演習の出題プール） ---
   discoveredPatterns: SolutionPattern[];
 
@@ -427,6 +483,9 @@ function createDefaultUserData() {
 
     clearedPatternIds: [] as string[],
     masteredPatterns: [] as string[],
+    trialStartedAt: null as string | null,
+    subscriptionStatus: 'trial' as SubscriptionStatus,
+    deviceTrialBlocked: false,
     patternHistory: {} as Record<string, PatternHistoryEntry>,
     dailyQuestMode: 'auto' as DailyQuestMode,
     excludedUnitIds: [] as string[],
@@ -459,6 +518,43 @@ export const useUserStore = create<UserStoreState>()(
       // localStorage にも永続化され、リロード後・別アカウントでのログイン時に汚染を検知するのに使う。
       currentSyncedUserId: null,
       setCurrentSyncedUserId: (userId) => set({ currentSyncedUserId: userId }),
+
+      setDeviceTrialBlocked: (blocked) => set({ deviceTrialBlocked: blocked }),
+
+      startTrialIfNeeded: () => {
+        const state = get();
+        if (state.isDeveloper || hasDeveloperPrivileges()) return false;
+        if (state.subscriptionStatus === 'active' || state.trialStartedAt) return false;
+        set({
+          trialStartedAt: stampProgress(),
+          subscriptionStatus: 'trial',
+          progressUpdatedAt: stampProgress(),
+        });
+        return true;
+      },
+
+      refreshSubscriptionStatus: () => {
+        const state = get();
+        if (state.isDeveloper || hasDeveloperPrivileges()) return;
+        const next = resolveSubscriptionStatus({
+          subscriptionStatus: state.subscriptionStatus,
+          trialStartedAt: state.trialStartedAt,
+          now: Date.now(),
+        });
+        if (next !== state.subscriptionStatus) {
+          set({ subscriptionStatus: next, progressUpdatedAt: stampProgress() });
+        }
+      },
+
+      setSubscriptionStatus: (status) => {
+        const state = get();
+        if (state.subscriptionStatus === status) return;
+        set({
+          subscriptionStatus: status,
+          ...(status === 'active' ? { energy: Math.max(state.energy, PAID_DAILY_ENERGY) } : {}),
+          progressUpdatedAt: stampProgress(),
+        });
+      },
 
       setDailyQuestPrefs: ({ mode, excludedUnitIds }) =>
         set({
@@ -493,7 +589,7 @@ export const useUserStore = create<UserStoreState>()(
         const resolved = resolveDeviceLockedDailyEnergy({
           energy: state.energy,
           lastEnergyRefillDateISO: state.lastEnergyRefillDateISO,
-          maxEnergy: DEFAULT_MAX_ENERGY,
+          maxEnergy: dailyEnergyAllowance(state),
           isDeveloper: bypassLock,
           today,
         });
@@ -545,7 +641,7 @@ export const useUserStore = create<UserStoreState>()(
         const resolved = resolveDeviceLockedDailyEnergy({
           energy: state.energy,
           lastEnergyRefillDateISO: state.lastEnergyRefillDateISO,
-          maxEnergy: DEFAULT_MAX_ENERGY,
+          maxEnergy: dailyEnergyAllowance(state),
           isDeveloper: false,
           userId,
         });
@@ -649,6 +745,7 @@ export const useUserStore = create<UserStoreState>()(
       consumeEnergy: (amount = 1) => {
         const state = get();
         if (hasDeveloperPrivileges() || amount <= 0) return true;
+        if (isAccessLocked(state)) return false;
         if (state.energy < amount) return false;
         const energy = state.energy - amount;
         set({ energy, progressUpdatedAt: stampProgress() });
@@ -660,6 +757,7 @@ export const useUserStore = create<UserStoreState>()(
 
       canAffordEnergy: (amount = 1) => {
         if (hasDeveloperPrivileges() || amount <= 0) return true;
+        if (isAccessLocked(get())) return false;
         return get().energy >= amount;
       },
 
@@ -981,6 +1079,7 @@ export const useUserStore = create<UserStoreState>()(
           isDeveloper: _isDeveloper,
           hasHydrated: _hasHydrated,
           pendingStreakCelebration: _pendingStreakCelebration,
+          deviceTrialBlocked: _deviceTrialBlocked,
           ...persisted
         } = state;
         return persisted;
@@ -1029,6 +1128,9 @@ export const useUserStore = create<UserStoreState>()(
             ? incoming.masteredWeaponIds
             : current.masteredWeaponIds,
           ...nextMasteredIds(incomingCleared),
+          trialStartedAt: normalizeTrialStartedAt(incoming.trialStartedAt),
+          subscriptionStatus: normalizeSubscriptionStatus(incoming.subscriptionStatus),
+          deviceTrialBlocked: false,
           patternHistory: normalizePatternHistory(incoming.patternHistory),
           dailyQuestMode: normalizeDailyQuestMode(incoming.dailyQuestMode),
           excludedUnitIds: normalizeExcludedUnitIds(incoming.excludedUnitIds),

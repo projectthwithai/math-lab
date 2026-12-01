@@ -9,6 +9,8 @@
 import { motion } from 'framer-motion';
 import { Flame, Zap, Trophy, Infinity as InfinityIcon } from 'lucide-react';
 import { useUserStore, isQuestStreakGrantedToday } from '@/lib/store/userStore';
+import TrialBadge from '@/components/billing/TrialBadge';
+import { useAccessState } from '@/lib/hooks/useAccessState';
 import { STREAK_QUEST_GOAL } from '@/data/dailyQuests';
 import { useDailyQuestStore } from '@/lib/store/dailyQuestStore';
 
@@ -22,8 +24,11 @@ export default function PlayerStatusPanel() {
     (state) => state.quests.filter((quest) => quest.isCompleted).length
   );
   const energy = useUserStore((state) => state.energy);
-  const maxEnergy = useUserStore((state) => state.maxEnergy);
+  const storedMaxEnergy = useUserStore((state) => state.maxEnergy);
   const isDeveloper = useUserStore((state) => state.isDeveloper);
+  const access = useAccessState();
+  // プラン別の 1 日あたり Energy（トライアル 150 / 有料 300）
+  const maxEnergy = access.dailyEnergy ?? storedMaxEnergy;
 
   const xpRatio =
     xpRequiredForNextLevel > 0
@@ -132,6 +137,7 @@ export default function PlayerStatusPanel() {
                   }}
                 />
               </div>
+              <TrialBadge className="mt-1.5 inline-flex" />
             </div>
           </div>
         </div>

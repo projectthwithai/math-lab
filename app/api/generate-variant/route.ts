@@ -11,8 +11,7 @@ import { findSolutionPatternById, getPatternStarDifficulty } from '@/data/patter
 import { regenerateProblemLocally } from '@/lib/engine/localRegenerator';
 import { parseGeometryScene } from '@/lib/engine/geometryVisual';
 import { parseVisualType } from '@/lib/engine/visualNeed';
-import { isCommanderUser, resolveRouterUserEmail, routeLlmJson } from '@/lib/engine/aiRouter';
-import { completeLlmJson } from '@/lib/llm/completeJson';
+import { resolveRouterUserEmail, routeLlmJson } from '@/lib/engine/aiRouter';
 import { parseLlmJsonObject } from '@/lib/llm/parseLlmJson';
 import { buildExamVariantSystemPrompt } from '@/lib/llm/examPrompts';
 import { ensureProblemHasCorrectAnswer, isPlaceholderCorrectAnswer } from '@/lib/engine/correctAnswer';
@@ -109,19 +108,11 @@ async function completeVariantJson(params: {
   userPrompt: string;
   userEmail?: string;
 }): Promise<unknown | null> {
-  const gemini = await completeLlmJson({
-    systemPrompt: params.systemPrompt,
-    userPrompt: params.userPrompt,
-    forceProvider: 'gemini',
-    geminiOnly: true,
-    temperature: 0.75,
-  });
-  const geminiPayload = coerceVariantPayload(gemini);
-  if (geminiPayload != null) return geminiPayload;
-  if (isCommanderUser(params.userEmail)) return null;
+  // 指揮官は Gemini（複数キーローテーション）、一般ユーザーは gpt-6-luna / claude-haiku-5.5 → Gemini。
   const routed = await routeLlmJson({
     systemPrompt: params.systemPrompt,
     userPrompt: params.userPrompt,
+    temperature: 0.75,
     userEmail: params.userEmail,
   });
   return coerceVariantPayload(routed?.data ?? null);

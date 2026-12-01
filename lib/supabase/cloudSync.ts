@@ -37,6 +37,11 @@ import {
   normalizeExcludedUnitIds,
   normalizePatternHistory,
 } from '@/lib/engine/patternHistory';
+import {
+  earliestTrialStart,
+  normalizeSubscriptionStatus,
+  normalizeTrialStartedAt,
+} from '@/lib/engine/subscription';
 import { useAppToastStore } from '@/lib/store/appToastStore';
 import { useUserStore } from '@/lib/store/userStore';
 
@@ -88,6 +93,8 @@ export function collectUserDataSnapshot(): UserProgressSnapshot {
     patternHistory: state.patternHistory,
     dailyQuestMode: state.dailyQuestMode,
     excludedUnitIds: state.excludedUnitIds,
+    trialStartedAt: state.trialStartedAt,
+    subscriptionStatus: state.subscriptionStatus,
     discoveredPatterns: state.discoveredPatterns,
     patternNotes: state.patternNotes,
     patternCustomNames: state.patternCustomNames,
@@ -164,6 +171,14 @@ function snapshotFromState(state?: unknown): UserProgressSnapshot {
     excludedUnitIds: Array.isArray(source.excludedUnitIds)
       ? normalizeExcludedUnitIds(source.excludedUnitIds)
       : live.excludedUnitIds,
+    trialStartedAt:
+      source.trialStartedAt !== undefined
+        ? normalizeTrialStartedAt(source.trialStartedAt)
+        : live.trialStartedAt,
+    subscriptionStatus:
+      source.subscriptionStatus !== undefined
+        ? normalizeSubscriptionStatus(source.subscriptionStatus)
+        : live.subscriptionStatus,
     discoveredPatterns: Array.isArray(source.discoveredPatterns)
       ? (source.discoveredPatterns as UserProgressSnapshot['discoveredPatterns'])
       : live.discoveredPatterns,
@@ -227,6 +242,16 @@ export function hydrateStoresFromSnapshot(snapshot: UserProgressSnapshot, userId
   try {
     const xp = levelFieldsFromXp(snapshot.totalXp);
     const mastered = snapshot.clearedPatternIds;
+    // トライアル開始日は「クラウド」と「この端末」のうち早い方を採用（ログインのたびに 7 日が延長されないように）。
+    // 課金状態はクラウドを正とするが、端末側で期限切れ判定済みなら expired を維持する。
+    const liveUser = useUserStore.getState();
+    const mergedTrialStartedAt = earliestTrialStart(snapshot.trialStartedAt, liveUser.trialStartedAt);
+    const mergedSubscriptionStatus =
+      snapshot.subscriptionStatus === 'active'
+        ? 'active'
+        : snapshot.subscriptionStatus === 'expired' || liveUser.subscriptionStatus === 'expired'
+          ? 'expired'
+          : 'trial';
     useUserStore.setState({
       ...xp,
       streakDays: snapshot.streakDays,
@@ -241,6 +266,8 @@ export function hydrateStoresFromSnapshot(snapshot: UserProgressSnapshot, userId
       patternHistory: snapshot.patternHistory,
       dailyQuestMode: snapshot.dailyQuestMode,
       excludedUnitIds: snapshot.excludedUnitIds,
+      trialStartedAt: mergedTrialStartedAt,
+      subscriptionStatus: mergedSubscriptionStatus,
       discoveredPatterns: snapshot.discoveredPatterns,
       patternNotes: snapshot.patternNotes,
       patternCustomNames: snapshot.patternCustomNames,

@@ -12,9 +12,8 @@ import { NextResponse } from 'next/server';
 import type { ImageAnalysisResult, ImageLogicSummary, SolutionPattern, Subject } from '@/types/mathLab';
 import { problemFromPayload } from '@/lib/engine/problemFromPayload';
 import { DEFAULT_DIFFICULTY } from '@/lib/engine/difficultyScale';
-import { hasGeminiApiKey, parseGeminiJsonText } from '@/lib/llm/completeJson';
-import { callGeminiVisionJson } from '@/lib/engine/geminiVisionCaller';
-import { resolveRouterUserEmail } from '@/lib/engine/aiRouter';
+import { parseGeminiJsonText } from '@/lib/llm/completeJson';
+import { hasRoutedProviderKey, resolveRouterUserEmail, routeLlmVisionJson } from '@/lib/engine/aiRouter';
 import {
   findSolutionPatternById,
   mergePatternMatchDigests,
@@ -237,7 +236,8 @@ function blockedResponse(error: string, status: number): Response {
 
 async function analyzeViaVision(
   image: ParsedImage,
-  extraPatterns: PatternMatchDigest[]
+  extraPatterns: PatternMatchDigest[],
+  userEmail?: string
 ): Promise<ImageAnalysisResult | ImageAnalysisBlocked> {
   if (!image.base64) {
     throw new Error('画像データが空です');
@@ -251,7 +251,8 @@ async function analyzeViaVision(
     method: item.strategyText,
   }));
 
-  const routed = await callGeminiVisionJson({
+  const routed = await routeLlmVisionJson({
+    userEmail,
     systemPrompt: buildImageAnalysisVisionSystemPrompt(),
     userPrompt:
       '【重要】このリクエストには写真が添付されている。写真を必ず見て教科を判定すること。' +
@@ -375,9 +376,9 @@ async function analyzeViaVision(
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    await resolveRouterUserEmail(request);
-    if (!hasGeminiApiKey()) {
-      throw new Error('GEMINI_API_KEY が設定されていません');
+    const userEmail = await resolveRouterUserEmail(request);
+    if (!hasRoutedProviderKey(userEmail)) {
+      throw new Error('AI の API キー（GEMINI_API_KEYS / OPENAI_API_KEY / ANTHROPIC_API_KEY）が設定されていません');
     }
 
     let image: ParsedImage | null = null;
@@ -395,7 +396,7 @@ export async function POST(request: Request): Promise<Response> {
       return blockedResponse(IMAGE_ANALYSIS_INVALID_ERROR, 200);
     }
 
-    const viaVision = await analyzeViaVision(image, extraPatterns);
+    const viaVision = await analyzeViaVision(image, extraPatterns, userEmail);
     if (viaVision && 'isValid' in viaVision && viaVision.isValid === false) {
       return NextResponse.json(viaVision);
     }

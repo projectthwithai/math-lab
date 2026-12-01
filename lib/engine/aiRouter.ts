@@ -2,16 +2,27 @@
 // Apex Suite: Math Lab - Hybrid AI Model Router
 // ==========================================
 // 全ての AI エンドポイント（問題生成・模試・画像解析・手書き添削・チャット等）の
-// 共通ルーター。指揮官アカウントは OpenAI キーの有無にかかわらず
-// 生涯 Gemini 1.5 Flash（GEMINI_API_KEY）固定で API 代 0 円。
+// 共通ルーター。
+//
+// ルーティングルール:
+//   指揮官（NEXT_PUBLIC_ADMIN_EMAIL）: 常に Gemini（GEMINI_API_KEYS の複数キー自動ローテーション）。
+//       有料プロバイダには絶対に落とさない（API 代 0 円の維持）。
+//   一般ユーザー: 商用の最安・高コスパ枠を優先。
+//       OPENAI_API_KEY    → gpt-6-luna        （OPENAI_MODEL で変更可）
+//       ANTHROPIC_API_KEY → claude-haiku-5.5  （ANTHROPIC_MODEL で変更可）
+//       どちらも無い／失敗した場合は Gemini（複数キーローテーション）へフォールバック。
+//       COMMERCIAL_AI_PROVIDER=anthropic で Anthropic を先に試せる。
 
 import { isAdminEmail } from '@/lib/auth/developerAccess';
+import { callGeminiVisionJson } from '@/lib/engine/geminiVisionCaller';
 import {
   completeLlmJson,
   completeLlmText,
-  getGeminiApiKey,
-  getOpenAiApiKey,
+  describeProviderModel,
+  getCommercialProviderOrder,
+  hasProviderKey,
   type CompleteJsonParams,
+  type LlmImagePart,
   type LlmProvider,
 } from '@/lib/llm/completeJson';
 import { createSupabaseServerClient } from '@/lib/supabase/server';
@@ -43,20 +54,27 @@ export function isCommanderUser(userEmail?: string | null): boolean {
 }
 
 /**
- * ルーティングルール:
- * - 指揮官: OpenAI キーの有無にかかわらず 100% Gemini
- * - 一般ユーザー: OPENAI_API_KEY があれば GPT-4o-mini、無ければ Gemini
+ * このユーザーに対して試すプロバイダの順番（キーが設定されているものだけ）。
+ * - 指揮官: ['gemini']（キー未設定なら空）
+ * - 一般: [有料（OpenAI / Anthropic）..., 'gemini']
  */
+export function resolveAiProviderChain(userEmail?: string | null): AiProvider[] {
+  if (isCommanderUser(userEmail)) {
+    return hasProviderKey('gemini') ? ['gemini'] : [];
+  }
+  const chain: AiProvider[] = [...getCommercialProviderOrder()];
+  if (hasProviderKey('gemini')) chain.push('gemini');
+  return chain;
+}
+
+/** 最優先のプロバイダ。使えるキーが無ければ 'gemini'（呼び出し側がモックへ落とす）。 */
 export function resolveAiProvider(userEmail?: string | null): AiProvider {
-  if (isCommanderUser(userEmail)) return 'gemini';
-  return getOpenAiApiKey() ? 'openai' : 'gemini';
+  return resolveAiProviderChain(userEmail)[0] ?? 'gemini';
 }
 
 export function hasRoutedProviderKey(userEmail?: string | null): boolean {
-  const provider = resolveAiProvider(userEmail);
-  return provider === 'gemini' ? Boolean(getGeminiApiKey()) : Boolean(getOpenAiApiKey());
+  return resolveAiProviderChain(userEmail).length > 0;
 }
-
 function firstEmail(candidates: unknown[]): string | undefined {
   for (const candidate of candidates) {
     const email = normalizeEmail(candidate);
@@ -101,6 +119,13 @@ export async function resolveRouterUserEmail(
   return firstEmail(candidates);
 }
 
+function logRoute(chain: AiProvider[], userEmail?: string | null): void {
+  const label = chain.map((provider) => describeProviderModel(provider)).join(' → ') || '利用可能なキーなし';
+  console.info(
+    `[aiRouter] ${label} を使用します` + (isCommanderUser(userEmail) ? '（指揮官アカウント: Gemini 固定）' : '')
+  );
+}
+
 function withForcedProvider(params: AiRouterParams, provider: AiProvider): CompleteJsonParams {
   return {
     ...params,
@@ -109,56 +134,83 @@ function withForcedProvider(params: AiRouterParams, provider: AiProvider): Compl
   };
 }
 
-function logRoute(provider: AiProvider, userEmail?: string | null): void {
-  const commander = isCommanderUser(userEmail);
-  console.info(
-    `[aiRouter] ${provider === 'gemini' ? 'Gemini 1.5 Flash' : 'GPT-4o-mini'} を使用します` +
-      (commander ? '（指揮官アカウント: 永久無料 Gemini 固定）' : '')
-  );
-}
-
-async function completeJsonForProvider(
-  params: AiRouterParams,
-  provider: AiProvider
-): Promise<unknown | null> {
-  return completeLlmJson(withForcedProvider(params, provider));
-}
-
-async function completeTextForProvider(
-  params: AiRouterParams,
-  provider: AiProvider
-): Promise<string | null> {
-  return completeLlmText(withForcedProvider(params, provider));
-}
-
-/** JSON 応答。指揮官は Gemini のみ（OpenAI へ絶対に落とさない）。 */
+/** JSON 応答。指揮官は Gemini のみ。一般ユーザーは 有料 → Gemini の順に試す。 */
 export async function routeLlmJson(params: AiRouterParams): Promise<AiJsonResult | null> {
-  const provider = resolveAiProvider(params.userEmail);
-  logRoute(provider, params.userEmail);
+  const chain = resolveAiProviderChain(params.userEmail);
+  logRoute(chain, params.userEmail);
 
-  const primary = await completeJsonForProvider(params, provider);
-  if (primary !== null) return { data: primary, provider };
-
-  if (isCommanderUser(params.userEmail) || provider === 'gemini') return null;
-
-  const fallback = await completeJsonForProvider(params, 'gemini');
-  return fallback !== null ? { data: fallback, provider: 'gemini' } : null;
+  for (const provider of chain) {
+    const data = await completeLlmJson(withForcedProvider(params, provider));
+    if (data !== null) return { data, provider };
+  }
+  return null;
 }
 
-/** テキスト応答。指揮官は Gemini のみ。 */
+/** テキスト応答。指揮官は Gemini のみ。一般ユーザーは 有料 → Gemini の順に試す。 */
 export async function routeLlmText(params: AiRouterParams): Promise<AiTextResult | null> {
-  const provider = resolveAiProvider(params.userEmail);
-  logRoute(provider, params.userEmail);
+  const chain = resolveAiProviderChain(params.userEmail);
+  logRoute(chain, params.userEmail);
 
-  const primary = await completeTextForProvider(params, provider);
-  if (primary) return { text: primary, provider };
-
-  if (isCommanderUser(params.userEmail) || provider === 'gemini') return null;
-
-  const fallback = await completeTextForProvider(params, 'gemini');
-  return fallback ? { text: fallback, provider: 'gemini' } : null;
+  for (const provider of chain) {
+    const text = await completeLlmText(withForcedProvider(params, provider));
+    if (text) return { text, provider };
+  }
+  return null;
 }
 
+/** 有料プロバイダで画像を読むときの待ち時間。失敗しても Gemini に 55 秒残すため短めにする */
+const PAID_VISION_TIMEOUT_MS = 30_000;
+
+/**
+ * 画像解析・手書き添削用。一般ユーザーは有料プロバイダ（gpt-6-luna / claude-haiku-5.5）で読み、
+ * 失敗したら Gemini 3 世代（複数キー × 全モデルの 429 自動フォールバック）へ。指揮官は Gemini のみ。
+ * 全プロバイダが失敗した場合は最後のエラーを throw する（既存の Vision ルートと同じ挙動）。
+ */
+export async function routeLlmVisionJson(params: {
+  systemPrompt: string;
+  userPrompt: string;
+  image: LlmImagePart;
+  temperature?: number;
+  timeoutMs?: number;
+  userEmail?: string | null;
+}): Promise<unknown> {
+  const chain = resolveAiProviderChain(params.userEmail);
+  logRoute(chain, params.userEmail);
+  if (chain.length === 0) {
+    throw new Error('AI の API キー（GEMINI_API_KEYS / OPENAI_API_KEY / ANTHROPIC_API_KEY）が設定されていません');
+  }
+
+  let lastError: unknown = null;
+  for (const provider of chain) {
+    if (provider === 'gemini') {
+      try {
+        return await callGeminiVisionJson({
+          systemPrompt: params.systemPrompt,
+          userPrompt: params.userPrompt,
+          image: params.image,
+          temperature: params.temperature,
+          timeoutMs: params.timeoutMs,
+        });
+      } catch (error) {
+        lastError = error;
+        continue;
+      }
+    }
+
+    const data = await completeLlmJson({
+      systemPrompt: params.systemPrompt,
+      userPrompt: params.userPrompt,
+      image: params.image,
+      temperature: params.temperature ?? 0.2,
+      forceProvider: provider,
+      timeoutMs: Math.min(params.timeoutMs ?? PAID_VISION_TIMEOUT_MS, PAID_VISION_TIMEOUT_MS),
+    });
+    if (data !== null && typeof data === 'object') return data;
+    lastError = new Error(`${describeProviderModel(provider)} で画像を解析できませんでした`);
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('AI 解析サーバーとの通信に失敗しました');
+}
 export function extractModelTextReply(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';

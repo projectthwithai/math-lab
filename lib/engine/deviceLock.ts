@@ -15,6 +15,11 @@ export const DEVICE_ENERGY_GRANT_SUBJECT_KEY = 'device_energy_grant_subject';
 const ANONYMOUS_SUBJECT = 'anonymous';
 const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 48;
 
+/** この端末で無料トライアルを開始した Google アカウント ID（アカウントを切り替えても残る） */
+export const DEVICE_TRIAL_ACCOUNT_KEY = 'device_trial_account_id';
+/** トライアル記録は 1 年保持（Cookie は localStorage が消えた場合の保険） */
+const DEVICE_TRIAL_COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 365;
+
 function pad2(value: number): string {
   return String(value).padStart(2, '0');
 }
@@ -62,10 +67,10 @@ function readCookie(name: string): string | null {
   return null;
 }
 
-function writeCookie(name: string, value: string): void {
+function writeCookie(name: string, value: string, maxAgeSeconds = COOKIE_MAX_AGE_SECONDS): void {
   if (!canUseDom()) return;
   const secure = window.location.protocol === 'https:' ? '; Secure' : '';
-  document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${secure}`;
+  document.cookie = `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax${secure}`;
 }
 
 function readStorage(key: string): string | null {
@@ -79,14 +84,14 @@ function readStorage(key: string): string | null {
   return readCookie(key);
 }
 
-function writeStorage(key: string, value: string): void {
+function writeStorage(key: string, value: string, cookieMaxAgeSeconds?: number): void {
   if (!canUseDom()) return;
   try {
     window.localStorage.setItem(key, value);
   } catch {
     // ignore quota / private mode
   }
-  writeCookie(key, value);
+  writeCookie(key, value, cookieMaxAgeSeconds);
 }
 
 function parseRemaining(raw: string | null): number | null {
@@ -181,4 +186,41 @@ export function resolveDeviceLockedDailyEnergy(
     lastEnergyRefillDateISO: today,
     didGrantFreeEnergy: granted !== currentEnergy || lastRefill !== today,
   };
+}
+
+// ==========================================
+// 同一端末での無限 7 日間トライアル防止
+// ==========================================
+// 端末（localStorage / Cookie）に「トライアルを開始したアカウント ID」を 1 つだけ記録する。
+// 別の Google アカウントでログインしても、同じ端末で既に別アカウントがトライアルを開始していて、
+// ログインした側が有料会員でなければ「この端末のトライアルは使用済み」としてロックする。
+// 開発者アカウントは除外。※ ブラウザのデータ消去までは防げない（端末識別の限界）。
+
+/** この端末でトライアルを開始したアカウント ID。未記録なら null */
+export function readDeviceTrialAccountId(): string | null {
+  const raw = readStorage(DEVICE_TRIAL_ACCOUNT_KEY);
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * この端末のトライアルを `userId` のものとして記録する（既に別アカウントが記録済みなら上書きしない）。
+ * @returns 記録後の持ち主アカウント ID
+ */
+export function claimDeviceTrial(userId: string): string {
+  const existing = readDeviceTrialAccountId();
+  if (existing) return existing;
+  writeStorage(DEVICE_TRIAL_ACCOUNT_KEY, userId, DEVICE_TRIAL_COOKIE_MAX_AGE_SECONDS);
+  return userId;
+}
+
+/** 別アカウントがこの端末でトライアル済みで、このアカウントが開発者でも有料会員でもなければ true */
+export function isDeviceTrialUsedByOtherAccount(input: {
+  userId: string;
+  isDeveloper: boolean;
+  isActiveSubscriber: boolean;
+}): boolean {
+  if (input.isDeveloper || input.isActiveSubscriber) return false;
+  const owner = readDeviceTrialAccountId();
+  return owner !== null && owner !== input.userId;
 }
