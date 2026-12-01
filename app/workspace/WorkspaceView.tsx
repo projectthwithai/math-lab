@@ -15,7 +15,7 @@ import { Clock, RefreshCw, HelpCircle, PenLine, Keyboard, MessageCircle, Star, L
 
 import type { GeneratedProblem } from '@/types/mathLab';
 import type { XpGainResult } from '@/lib/engine/adaptiveEngine';
-import { regenerateProblemLocally } from '@/lib/engine/localRegenerator';
+import { regenerateProblemInstantly, regenerateProblemLocally } from '@/lib/engine/localRegenerator';
 import { checkProblemAnswer } from '@/lib/engine/answerChecker';
 import { ensureProblemHasCorrectAnswer } from '@/lib/engine/correctAnswer';
 import { addSolvedProblemRecord, findSolvedProblemRecord, markRecordReviewed } from '@/lib/storage/solvedProblemsStore';
@@ -23,7 +23,9 @@ import { consumePendingWorkspaceProblem } from '@/lib/storage/pendingProblemStor
 import { findPatternLinkedMemo, getPatternDisplayName } from '@/lib/storage/patternMemoLookup';
 import { getCustomSolutionNote, saveCustomSolutionNote } from '@/lib/storage/customSolutionNotesStore';
 import { useUserStore } from '@/lib/store/userStore';
-import { completeDailyQuest } from '@/lib/store/dailyQuestStore';
+import { completeDailyQuest, useDailyQuestStore } from '@/lib/store/dailyQuestStore';
+import { useAppToastStore } from '@/lib/store/appToastStore';
+import { buildQuestWorkspaceHref } from '@/data/dailyQuests';
 import { SUBJECT_ACCENT } from '@/lib/theme/subjectAccent';
 import {
   ENERGY_COST_CUSTOM_FILE_NEW,
@@ -59,10 +61,15 @@ import LaTeXKeypad from '@/components/workspace/LaTeXKeypad';
 import ScientificCalculator from '@/components/workspace/ScientificCalculator';
 import AISolutionChat from '@/components/workspace/AISolutionChat';
 import ScoreResultModal from '@/components/workspace/ScoreResultModal';
+import DailyQuestActions from '@/components/workspace/DailyQuestActions';
 import HandwrittenNoteScanButton from '@/components/workspace/HandwrittenNoteScanButton';
 import GoalBackwardTree from '@/components/workspace/GoalBackwardTree';
 import DynamicLoadingCircle from '@/components/ui/DynamicLoadingCircle';
 import AddToFileModal from '@/components/library/AddToFileModal';
+
+function createRegenSuffix(): string {
+  return Date.now().toString();
+}
 
 type WorkspaceTab = 'memo' | 'input' | 'hints' | 'chat';
 
@@ -375,14 +382,43 @@ export default function WorkspaceView({
     return () => window.clearInterval(timer);
   }, [isSubmitted]);
 
-  const handleRegenerateLocally = () => {
+  /**
+   * 数値を変えて再生成。API 通信・await・ローディングを一切挟まず、同期でその場の問題を差し替える。
+   * テンプレートを持たない問題などで数値が変わらない場合は、解答状況を壊さず通知だけ出す。
+   * `force` は「次の問題へ」など、変わらなくても次へ進める用途。
+   */
+  const handleRegenerateLocally = (options?: { force?: boolean }) => {
     if (!problem) return;
-    const regenerated = regenerateProblemLocally({
+    const { problem: regenerated, changed } = regenerateProblemInstantly({
       ...problem,
-      id: `${problem.id}-regen-${Date.now()}`,
+      id: `${problem.id}-regen-${createRegenSuffix()}`,
     });
+    if (!changed && !options?.force) {
+      useAppToastStore.getState().showToast('この問題は数値を変更できません', 'info');
+      return;
+    }
     applyNewProblem(regenerated);
   };
+
+  const isDailyQuestMode = source === 'daily-quest';
+  const dailyQuests = useDailyQuestStore((state) => state.quests);
+  const nextQuest = useMemo(
+    () =>
+      isDailyQuestMode
+        ? dailyQuests.find((quest) => !quest.isCompleted && quest.id !== questId) ?? null
+        : null,
+    [isDailyQuestMode, dailyQuests, questId]
+  );
+
+  const handleGoHome = () => {
+    router.push('/');
+  };
+
+  const handleNextQuest = () => {
+    if (!nextQuest) return;
+    router.push(buildQuestWorkspaceHref(nextQuest));
+  };
+
 
   const handleSubmitAnswer = () => {
     if (!problem || isSubmitted || isSubmittedRef.current) return;
@@ -428,7 +464,7 @@ export default function WorkspaceView({
       return;
     }
     if (isReviewMode || isVariantMode) {
-      handleRegenerateLocally();
+      handleRegenerateLocally({ force: true });
       return;
     }
     void fetchProblem();
@@ -656,7 +692,7 @@ export default function WorkspaceView({
 
         <button
           type="button"
-          onClick={handleRegenerateLocally}
+          onClick={() => handleRegenerateLocally()}
           className={`flex items-center justify-center gap-1.5 rounded-lg border ${accent.border} py-2 text-xs font-semibold ${accent.text} transition-colors ${accent.bgSoftHover}`}
         >
           <RefreshCw className="h-3.5 w-3.5" />
@@ -766,23 +802,33 @@ export default function WorkspaceView({
         </div>
 
         {isSubmitted ? (
-          <div className="mt-auto flex gap-2 sm:gap-3">
-            <button
-              type="button"
-              onClick={handleReopenExplanation}
-              className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-400/10 px-2 py-3 text-sm font-medium tracking-tight text-amber-800 transition-colors hover:bg-amber-400/20 dark:text-amber-200"
-            >
-              <FileText className="h-4 w-4 shrink-0" />
-              解説
-            </button>
-            <button
-              type="button"
-              onClick={handleNextProblem}
-              className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-cyan-400/50 bg-cyan-400/10 px-2 py-3 text-sm font-medium tracking-tight text-cyan-700 transition-colors hover:bg-cyan-400/20 dark:text-cyan-200"
-            >
-              <ArrowRight className="h-4 w-4 shrink-0" />
-              {isCustomFileMode && isLastCustomFileProblem ? 'ファイルを終了する' : '次の問題へ'}
-            </button>
+          <div className="mt-auto flex flex-col gap-2 sm:gap-3">
+            {isDailyQuestMode && (
+              <DailyQuestActions
+                onRegenerate={() => handleRegenerateLocally()}
+                onGoHome={handleGoHome}
+                onNextQuest={nextQuest ? handleNextQuest : null}
+                nextQuestLabel={nextQuest?.title}
+              />
+            )}
+            <div className="flex gap-2 sm:gap-3">
+              <button
+                type="button"
+                onClick={handleReopenExplanation}
+                className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-400/10 px-2 py-3 text-sm font-medium tracking-tight text-amber-800 transition-colors hover:bg-amber-400/20 dark:text-amber-200"
+              >
+                <FileText className="h-4 w-4 shrink-0" />
+                解説
+              </button>
+              <button
+                type="button"
+                onClick={handleNextProblem}
+                className="flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-xl border border-cyan-400/50 bg-cyan-400/10 px-2 py-3 text-sm font-medium tracking-tight text-cyan-700 transition-colors hover:bg-cyan-400/20 dark:text-cyan-200"
+              >
+                <ArrowRight className="h-4 w-4 shrink-0" />
+                {isCustomFileMode && isLastCustomFileProblem ? 'ファイルを終了する' : '次の問題へ'}
+              </button>
+            </div>
           </div>
         ) : (
           <button
@@ -837,6 +883,16 @@ export default function WorkspaceView({
           onSolutionNoteChange={persistSolutionNote}
           onClose={() => setIsScoreModalOpen(false)}
           onNextProblem={handleNextProblem}
+          dailyQuest={
+            isDailyQuestMode
+              ? {
+                  onRegenerate: () => handleRegenerateLocally(),
+                  onGoHome: handleGoHome,
+                  onNextQuest: nextQuest ? handleNextQuest : null,
+                  nextQuestLabel: nextQuest?.title,
+                }
+              : undefined
+          }
         />
       )}
 

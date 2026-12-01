@@ -22,6 +22,7 @@ import KaTeXBlock from './KaTeXBlock';
 import AiSolutionCheckPanel from './AiSolutionCheckPanel';
 import CounterChallengeStoryModal from './CounterChallengeStoryModal';
 import GoalBackwardTree from './GoalBackwardTree';
+import DailyQuestActions from './DailyQuestActions';
 import PostSolveAIChat from './PostSolveAIChat';
 import { saveCustomSolutionNote } from '@/lib/storage/customSolutionNotesStore';
 import { getSolvedProblemRecordById, updateSolvedProblemMistake } from '@/lib/storage/solvedProblemsStore';
@@ -52,6 +53,13 @@ interface ScoreResultModalProps {
   onSolutionNoteChange: (value: string) => void;
   onClose: () => void;
   onNextProblem: () => void;
+  /** デイリークエスト経由のときだけ渡す。正解・不正解を問わず導線ボタンを出す */
+  dailyQuest?: {
+    onRegenerate: () => void;
+    onGoHome: () => void;
+    onNextQuest: (() => void) | null;
+    nextQuestLabel?: string;
+  };
 }
 
 const CONFETTI_COLORS = ['#22d3ee', '#f472b6', '#facc15', '#a78bfa', '#34d399'];
@@ -90,6 +98,7 @@ export default function ScoreResultModal({
   onSolutionNoteChange,
   onClose,
   onNextProblem,
+  dailyQuest,
 }: ScoreResultModalProps) {
   const [mistakeTag, setMistakeTag] = useState<MistakeTag | null>(null);
   const [mistakeNote, setMistakeNote] = useState('');
@@ -629,6 +638,29 @@ export default function ScoreResultModal({
             }
           }}
         />
+
+        {dailyQuest && (
+          <DailyQuestActions
+            className="mb-3"
+            onRegenerate={() => {
+              persistMistake(mistakeTag, mistakeNote);
+              dailyQuest.onRegenerate();
+            }}
+            onGoHome={() => {
+              persistMistake(mistakeTag, mistakeNote);
+              dailyQuest.onGoHome();
+            }}
+            onNextQuest={
+              dailyQuest.onNextQuest
+                ? () => {
+                    persistMistake(mistakeTag, mistakeNote);
+                    dailyQuest.onNextQuest?.();
+                  }
+                : null
+            }
+            nextQuestLabel={dailyQuest.nextQuestLabel}
+          />
+        )}
 
         <div className="flex gap-3">
           <button

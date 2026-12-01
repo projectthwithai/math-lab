@@ -1,0 +1,19 @@
+name: Supabase Keep-Alive
+
+# Supabase 無料プランの7日間非アクティブによる自動 Pause を防ぐ。
+# 毎日 UTC 0:00（日本時間 9:00）に /api/keep-alive を叩き、DB へ軽量クエリを発生させる。
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  keep-alive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping keep-alive endpoint
+        run: curl -fsS --retry 3 --retry-delay 10 --max-time 60 https://math-lab-ruby.vercel.app/api/keep-alive

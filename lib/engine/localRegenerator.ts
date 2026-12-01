@@ -52,6 +52,35 @@ function fillTemplate(template: string, vars: Record<string, number | string>): 
   });
 }
 
+export interface InstantRegenerationResult {
+  problem: GeneratedProblem;
+  /** 問題文の数値が実際に入れ替わったか。テンプレートを持たない問題や変数範囲が1点のみの問題は false */
+  changed: boolean;
+}
+
+/**
+ * 「数値を変えて再挑戦」用の同期実行ラッパー。
+ * 乱数が前回と同じ組になった場合は、数回だけ引き直して必ず見た目が変わるようにする。
+ * すべてブラウザ内で完結し、ネットワーク通信・await・ローディング状態は一切持たない。
+ */
+export function regenerateProblemInstantly(
+  problem: GeneratedProblem,
+  maxAttempts = 8
+): InstantRegenerationResult {
+  if (!problem.templateConfig) {
+    return { problem: regenerateProblemLocally(problem), changed: false };
+  }
+
+  let latest = regenerateProblemLocally(problem);
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (latest.questionText !== problem.questionText) {
+      return { problem: latest, changed: true };
+    }
+    latest = regenerateProblemLocally(problem);
+  }
+  return { problem: latest, changed: latest.questionText !== problem.questionText };
+}
+
 /**
  * `templateConfig` を持つ問題を、新しいランダム値で再生成する。
  * APIコストは一切発生しない（ローカル計算のみ）。
