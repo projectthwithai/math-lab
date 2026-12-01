@@ -65,7 +65,13 @@ export function createQuestSlot(questNumber: number, seed?: Partial<CustomDailyQ
     isCompleted: seed?.isCompleted ?? false,
     isRewardClaimed: seed?.isRewardClaimed ?? false,
   };
-  quest.title = buildQuestTitle(quest);
+  if (seed?.patternId) {
+    quest.patternId = seed.patternId;
+    if (seed.subtopicId) quest.subtopicId = seed.subtopicId;
+    if (seed.autoReason) quest.autoReason = seed.autoReason;
+  }
+  // パターン指定（自動おまかせ）のクエストは、生成時に付けたパターン名入りタイトルを保持する。
+  quest.title = seed?.patternId && seed.title ? seed.title : buildQuestTitle(quest);
   return quest;
 }
 
@@ -111,5 +117,9 @@ export function buildQuestWorkspaceHref(quest: CustomDailyQuest): string {
     source: 'daily-quest',
     questId: quest.id,
   });
+  if (quest.patternId) {
+    params.set('patternId', quest.patternId);
+    if (quest.subtopicId) params.set('subtopicId', quest.subtopicId);
+  }
   return `/workspace?${params.toString()}`;
 }

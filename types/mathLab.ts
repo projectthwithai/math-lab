@@ -91,6 +91,27 @@ export interface CustomDailyQuest {
   difficulty: number; // 1 ~ 5
   isCompleted: boolean;
   isRewardClaimed: boolean;
+  /** 自動おまかせモードで出題するパターン（指定時はそのパターンを直接演習） */
+  patternId?: string;
+  subtopicId?: string;
+  /** 自動おまかせモードの出題理由 */
+  autoReason?: DailyQuestAutoReason;
+}
+
+/** 自動おまかせ出題の理由: 未着手 / 弱点（未攻略のまま） / 忘却防止の最古復習 */
+export type DailyQuestAutoReason = 'new' | 'weak' | 'review';
+
+/** デイリークエストの出題モード */
+export type DailyQuestMode = 'auto' | 'custom';
+
+/** パターンごとの演習履歴（パターン図鑑の既習印・自動おまかせ出題が参照する） */
+export interface PatternHistoryEntry {
+  /** 最終演習日時（ISO 8601） */
+  lastPracticedAt: string;
+  practiceCount: number;
+  isMastered: boolean;
+  /** 不正解の回数（弱点判定用。旧データでは未設定） */
+  incorrectCount?: number;
 }
 
 // ------------------------------------------

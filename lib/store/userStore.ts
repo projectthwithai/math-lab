@@ -17,7 +17,15 @@
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import type { CustomProblemFile, GeneratedProblem, PatternNotesMap, PatternVariant, SolutionPattern } from '@/types/mathLab';
+import type {
+  CustomProblemFile,
+  DailyQuestMode,
+  GeneratedProblem,
+  PatternHistoryEntry,
+  PatternNotesMap,
+  PatternVariant,
+  SolutionPattern,
+} from '@/types/mathLab';
 import {
   collectLegacyPatternNotes,
   mergePatternNoteMaps,
@@ -44,6 +52,7 @@ import {
 import { clampDifficulty, DEFAULT_DIFFICULTY, DIFFICULTY_SCALE_VERSION, migrateStoredDifficulty } from '@/lib/engine/difficultyScale';
 import { isProblemPracticedFromLogs } from '@/lib/engine/customFileProblem';
 import { hasDeveloperPrivileges } from '@/lib/auth/developerAccess';
+import { normalizeDailyQuestMode, normalizeExcludedUnitIds, normalizePatternHistory } from '@/lib/engine/patternHistory';
 import {
   findSolutionPatternById,
   getCompletionSummary,
@@ -61,6 +70,17 @@ function nextMasteredIds(ids: string[]): { clearedPatternIds: string[]; mastered
 
 function stampProgress(): string {
   return new Date().toISOString();
+}
+
+/** 既に履歴があるパターンだけ isMastered を更新する（手動トグルでは演習日時を捏造しない） */
+function withMasteredFlag(
+  history: Record<string, PatternHistoryEntry>,
+  patternId: string,
+  isMastered: boolean
+): Record<string, PatternHistoryEntry> {
+  const entry = history[patternId];
+  if (!entry || entry.isMastered === isMastered) return history;
+  return { ...history, [patternId]: { ...entry, isMastered } };
 }
 
 export const LEGACY_DISCOVERED_PATTERNS_KEY = 'math-lab:discovered-patterns';
@@ -263,6 +283,16 @@ interface UserStoreState {
   /** 制覇済みパターンID。clearedPatternIds と同一 */
   masteredPatterns: string[];
 
+  /** パターンごとの最終演習日時・実施回数（図鑑の既習印と自動おまかせ出題が参照する） */
+  patternHistory: Record<string, PatternHistoryEntry>;
+
+  // --- デイリークエスト設定（app_state でクラウド同期） ---
+  /** auto = 弱点・順番・最古復習の自動おまかせ / custom = 1問ずつ手動設定 */
+  dailyQuestMode: DailyQuestMode;
+  /** 自動モードで出題対象外にする単元ID */
+  excludedUnitIds: string[];
+  setDailyQuestPrefs: (prefs: { mode: DailyQuestMode; excludedUnitIds: string[] }) => void;
+
   // --- 発掘パターン（図鑑 → 単元演習の出題プール） ---
   discoveredPatterns: SolutionPattern[];
 
@@ -397,6 +427,9 @@ function createDefaultUserData() {
 
     clearedPatternIds: [] as string[],
     masteredPatterns: [] as string[],
+    patternHistory: {} as Record<string, PatternHistoryEntry>,
+    dailyQuestMode: 'auto' as DailyQuestMode,
+    excludedUnitIds: [] as string[],
     discoveredPatterns: [] as SolutionPattern[],
     patternNotes: {} as PatternNotesMap,
     patternCustomNames: {} as Record<string, string>,
@@ -426,6 +459,13 @@ export const useUserStore = create<UserStoreState>()(
       // localStorage にも永続化され、リロード後・別アカウントでのログイン時に汚染を検知するのに使う。
       currentSyncedUserId: null,
       setCurrentSyncedUserId: (userId) => set({ currentSyncedUserId: userId }),
+
+      setDailyQuestPrefs: ({ mode, excludedUnitIds }) =>
+        set({
+          dailyQuestMode: normalizeDailyQuestMode(mode),
+          excludedUnitIds: normalizeExcludedUnitIds(excludedUnitIds),
+          progressUpdatedAt: stampProgress(),
+        }),
 
       resetToDefault: () => {
         set({ ...createDefaultUserData(), currentSyncedUserId: null });
@@ -549,7 +589,24 @@ export const useUserStore = create<UserStoreState>()(
           ? [...state.clearedPatternIds, patternId as string]
           : state.clearedPatternIds;
 
+        // 解答したパターンの最終演習日時・実施回数を記録（正誤を問わず「実施済み」）
+        const historyId = patternId?.trim();
+        let nextHistory = state.patternHistory;
+        if (historyId) {
+          const previous = state.patternHistory[historyId];
+          nextHistory = {
+            ...state.patternHistory,
+            [historyId]: {
+              lastPracticedAt: stampProgress(),
+              practiceCount: (previous?.practiceCount ?? 0) + 1,
+              isMastered: nextCleared.includes(historyId),
+              incorrectCount: (previous?.incorrectCount ?? 0) + (isCorrect ? 0 : 1),
+            },
+          };
+        }
+
         set({
+          patternHistory: nextHistory,
           totalXp: xpResult.totalXp,
           level: xpResult.newLevel,
           xpIntoCurrentLevel: xpResult.xpIntoCurrentLevel,
@@ -568,18 +625,25 @@ export const useUserStore = create<UserStoreState>()(
         set((state) =>
           state.clearedPatternIds.includes(patternId)
             ? state
-            : nextMasteredIds([...state.clearedPatternIds, patternId])
+            : {
+                ...nextMasteredIds([...state.clearedPatternIds, patternId]),
+                patternHistory: withMasteredFlag(state.patternHistory, patternId, true),
+              }
         );
       },
 
       toggleClearedPattern: (patternId) => {
-        set((state) =>
-          nextMasteredIds(
-            state.clearedPatternIds.includes(patternId)
-              ? state.clearedPatternIds.filter((id) => id !== patternId)
-              : [...state.clearedPatternIds, patternId]
-          )
-        );
+        set((state) => {
+          const willClear = !state.clearedPatternIds.includes(patternId);
+          return {
+            ...nextMasteredIds(
+              willClear
+                ? [...state.clearedPatternIds, patternId]
+                : state.clearedPatternIds.filter((id) => id !== patternId)
+            ),
+            patternHistory: withMasteredFlag(state.patternHistory, patternId, willClear),
+          };
+        });
       },
 
       consumeEnergy: (amount = 1) => {
@@ -965,6 +1029,9 @@ export const useUserStore = create<UserStoreState>()(
             ? incoming.masteredWeaponIds
             : current.masteredWeaponIds,
           ...nextMasteredIds(incomingCleared),
+          patternHistory: normalizePatternHistory(incoming.patternHistory),
+          dailyQuestMode: normalizeDailyQuestMode(incoming.dailyQuestMode),
+          excludedUnitIds: normalizeExcludedUnitIds(incoming.excludedUnitIds),
           patternNotes: normalizePatternNotes(incoming.patternNotes ?? current.patternNotes),
           patternCustomNames: normalizeStringRecord(incoming.patternCustomNames ?? current.patternCustomNames),
           patternVariantCounts: normalizeNumberRecord(

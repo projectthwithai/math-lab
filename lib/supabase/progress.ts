@@ -7,6 +7,8 @@ import type {
   CustomDailyQuest,
   CustomProblemFile,
   CustomSolutionNote,
+  DailyQuestMode,
+  PatternHistoryEntry,
   GeneratedProblem,
   PatternNotesMap,
   PatternVariant,
@@ -19,6 +21,11 @@ import { DEFAULT_MAX_ENERGY } from '@/lib/engine/energyCosts';
 import { calculateLevelFromTotalXp } from '@/lib/engine/adaptiveEngine';
 import { clampQuestCount, DEFAULT_DAILY_QUEST_COUNT, normalizeDailyQuests } from '@/data/dailyQuests';
 import { mergePatternNoteMaps, normalizePatternNotes, overridesToPatternNotes } from '@/lib/storage/patternNotes';
+import {
+  normalizeDailyQuestMode,
+  normalizeExcludedUnitIds,
+  normalizePatternHistory,
+} from '@/lib/engine/patternHistory';
 
 export const USER_APP_DATA_TABLE = 'user_app_data';
 export const USER_PROGRESS_TABLE = 'user_progress';
@@ -42,6 +49,12 @@ export interface UserProgressSnapshot {
   lastEnergyRefillDateISO: string | null;
   progressUpdatedAt: string | null;
   clearedPatternIds: string[];
+  /** パターンごとの最終演習日時・実施回数（図鑑の既習印・自動おまかせ出題用） */
+  patternHistory: Record<string, PatternHistoryEntry>;
+  /** デイリークエストの出題モード（auto / custom） */
+  dailyQuestMode: DailyQuestMode;
+  /** 自動モードで出題対象外にする単元ID */
+  excludedUnitIds: string[];
   discoveredPatterns: SolutionPattern[];
   patternNotes: PatternNotesMap;
   patternCustomNames: Record<string, string>;
@@ -375,6 +388,30 @@ function mergeSolvedProblems(
     .slice(0, MAX_SOLVED_RECORDS);
 }
 
+function mergePatternHistory(
+  local: Record<string, PatternHistoryEntry>,
+  remote: Record<string, PatternHistoryEntry>
+): Record<string, PatternHistoryEntry> {
+  const next: Record<string, PatternHistoryEntry> = { ...remote };
+  for (const [patternId, left] of Object.entries(local)) {
+    const right = next[patternId];
+    if (!right) {
+      next[patternId] = left;
+      continue;
+    }
+    const incorrect = Math.max(left.incorrectCount ?? 0, right.incorrectCount ?? 0);
+    next[patternId] = {
+      lastPracticedAt: left.lastPracticedAt >= right.lastPracticedAt ? left.lastPracticedAt : right.lastPracticedAt,
+      practiceCount: Math.max(left.practiceCount, right.practiceCount),
+      isMastered: left.isMastered || right.isMastered,
+      ...(left.incorrectCount !== undefined || right.incorrectCount !== undefined
+        ? { incorrectCount: incorrect }
+        : {}),
+    };
+  }
+  return next;
+}
+
 function mergeDailyQuests(
   local: DailyQuestCloudSnapshot,
   remote: DailyQuestCloudSnapshot
@@ -499,6 +536,9 @@ export function appDataRowToSnapshot(row: UserAppDataRow): UserProgressSnapshot 
     lastEnergyRefillDateISO: pickString(state.lastEnergyRefillDateISO, row.last_energy_refill_date_iso),
     progressUpdatedAt: row.updated_at ?? null,
     clearedPatternIds: mastered,
+    patternHistory: normalizePatternHistory(state.patternHistory),
+    dailyQuestMode: normalizeDailyQuestMode(state.dailyQuestMode),
+    excludedUnitIds: normalizeExcludedUnitIds(state.excludedUnitIds),
     discoveredPatterns: normalizeDiscovered(pickArray(state.discoveredPatterns, row.discovered_patterns)),
     patternNotes,
     patternCustomNames: normalizeStringRecord(
@@ -541,6 +581,9 @@ export function legacyProgressRowToSnapshot(row: UserProgressRow): UserProgressS
     lastEnergyRefillDateISO: row.last_energy_refill_date_iso ?? null,
     progressUpdatedAt: row.updated_at ?? null,
     clearedPatternIds: Array.isArray(row.cleared_pattern_ids) ? row.cleared_pattern_ids : [],
+    patternHistory: {},
+    dailyQuestMode: 'auto',
+    excludedUnitIds: [],
     discoveredPatterns: normalizeDiscovered(row.discovered_patterns),
     patternNotes: notesFromOverrides,
     patternCustomNames: {},
@@ -580,6 +623,10 @@ export function mergeProgress(
     lastEnergyRefillDateISO: pickLaterDate(local.lastEnergyRefillDateISO, remote.lastEnergyRefillDateISO),
     progressUpdatedAt,
     clearedPatternIds: uniqueStrings([...local.clearedPatternIds, ...remote.clearedPatternIds]),
+    patternHistory: mergePatternHistory(local.patternHistory, remote.patternHistory),
+    // 設定値は「より新しく更新された側」を採用する（端末間で設定が巻き戻らないように）
+    dailyQuestMode: localIsNewer ? local.dailyQuestMode : remote.dailyQuestMode,
+    excludedUnitIds: localIsNewer ? local.excludedUnitIds : remote.excludedUnitIds,
     discoveredPatterns: mergeDiscovered(local.discoveredPatterns, remote.discoveredPatterns),
     patternNotes,
     patternCustomNames: mergeStringRecords(local.patternCustomNames, remote.patternCustomNames),

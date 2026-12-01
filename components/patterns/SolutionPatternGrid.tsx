@@ -57,6 +57,7 @@ import { stripBannedVariantMeta } from '@/lib/engine/variantQuality';
 import { withAiRouterHeaders } from '@/lib/api/aiRouterClient';
 import { startUnitReviewExam } from '@/lib/engine/unitReview';
 import { resolvePatternDisplayName } from '@/lib/engine/patternDisplay';
+import { formatPracticeDate } from '@/lib/engine/patternHistory';
 import KaTeXText from '@/components/workspace/KaTeXText';
 import AiSolutionCheckPanel from '@/components/workspace/AiSolutionCheckPanel';
 import AddToFileModal from '@/components/library/AddToFileModal';
@@ -65,6 +66,47 @@ import { problemFromPatternExample } from '@/lib/engine/customFileProblem';
 const COURSE_TABS: Array<'all' | UnitCategory> = ['all', ...UNIT_CATEGORIES];
 const STAR_FILTERS: Array<1 | 2 | 3 | 4 | 'all'> = ['all', 1, 2, 3, 4];
 const EMPTY_PATTERN_VARIANTS: PatternVariant[] = [];
+
+/** 図鑑カード右上の既習印。攻略済み=エメラルド / 実施済み=シアン / 未着手=グレー */
+function PracticeStatusBadge({
+  isMastered,
+  lastPracticedAt,
+  isPracticed,
+}: {
+  isMastered: boolean;
+  lastPracticedAt?: string;
+  isPracticed: boolean;
+}) {
+  const date = formatPracticeDate(lastPracticedAt);
+  if (isMastered) {
+    return (
+      <span
+        title={date ? `最終演習日 ${date}` : '攻略済み'}
+        className="inline-flex items-center gap-1 rounded-full border border-emerald-400/50 bg-emerald-400/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 shadow-[0_0_14px_rgba(52,211,153,0.45)] dark:text-emerald-200"
+      >
+        <CheckCircle2 className="h-3.5 w-3.5" />
+        {date ? `攻略済・${date}` : '攻略済'}
+      </span>
+    );
+  }
+  if (isPracticed) {
+    return (
+      <span
+        title={date ? `最終演習日 ${date}` : '実施済み'}
+        className="inline-flex items-center gap-1 rounded-full border border-cyan-400/50 bg-cyan-400/15 px-2.5 py-0.5 text-[11px] font-bold text-cyan-700 shadow-[0_0_14px_rgba(34,211,238,0.4)] dark:text-cyan-200"
+      >
+        <CheckCircle2 className="h-3.5 w-3.5" />
+        {date ? `実施済・${date}` : '実施済'}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-500">
+      <Circle className="h-3.5 w-3.5" />
+      未着手
+    </span>
+  );
+}
 
 interface PatternCardProps {
   pattern: SolutionPattern;
@@ -81,6 +123,7 @@ function PatternCard({ pattern, isCleared, onToggleCleared }: PatternCardProps) 
   const storedVariants = useUserStore(
     (state) => state.patternVariants[pattern.id] ?? EMPTY_PATTERN_VARIANTS
   );
+  const history = useUserStore((state) => state.patternHistory[pattern.id]);
   const isDeveloper = useUserStore((state) => state.isDeveloper);
   const upsertPatternNote = useUserStore((state) => state.upsertPatternNote);
   const clearPatternNote = useUserStore((state) => state.clearPatternNote);
@@ -223,16 +266,23 @@ function PatternCard({ pattern, isCleared, onToggleCleared }: PatternCardProps) 
             </span>
           )}
         </div>
-        <button
-          type="button"
-          onClick={() => onToggleCleared(pattern.id)}
-          className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-            isCleared ? 'bg-emerald-400/10 text-emerald-300' : 'bg-slate-200 text-slate-500 dark:bg-slate-800'
-          }`}
-        >
-          {isCleared ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Circle className="h-3.5 w-3.5" />}
-          {isCleared ? '攻略済み' : '未攻略'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <PracticeStatusBadge
+            isMastered={isCleared || history?.isMastered === true}
+            isPracticed={history !== undefined}
+            lastPracticedAt={history?.lastPracticedAt}
+          />
+          <button
+            type="button"
+            onClick={() => onToggleCleared(pattern.id)}
+            title="攻略済み／未攻略を手動で切り替え"
+            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+              isCleared ? 'bg-emerald-400/10 text-emerald-300' : 'bg-slate-200 text-slate-500 dark:bg-slate-800'
+            }`}
+          >
+            {isCleared ? '攻略済みを解除' : '攻略済みにする'}
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-start gap-2">
@@ -525,6 +575,7 @@ function UnitBranchCard({
 export default function SolutionPatternGrid() {
   const router = useRouter();
   const clearedPatternIds = useUserStore((state) => state.clearedPatternIds);
+  const patternHistory = useUserStore((state) => state.patternHistory);
   const toggleClearedPattern = useUserStore((state) => state.toggleClearedPattern);
   const discovered = useUserStore((state) => state.discoveredPatterns);
   const appendDiscoveredPatterns = useUserStore((state) => state.appendDiscoveredPatterns);
@@ -761,6 +812,18 @@ export default function SolutionPatternGrid() {
                 });
                 const allPatterns = getCatalogPatternsForSubtopic(subtopic.id, discovered);
                 const clearedCount = allPatterns.filter((pattern) => clearedSet.has(pattern.id)).length;
+                // 「実施済み」= 演習履歴がある、または攻略済みのパターン
+                const practicedPatterns = allPatterns.filter(
+                  (pattern) => patternHistory[pattern.id] !== undefined || clearedSet.has(pattern.id)
+                );
+                const practicedCount = practicedPatterns.length;
+                const practicedPercent =
+                  allPatterns.length > 0 ? Math.round((practicedCount / allPatterns.length) * 100) : 0;
+                const lastPracticedAt = practicedPatterns.reduce<string | undefined>((latest, pattern) => {
+                  const at = patternHistory[pattern.id]?.lastPracticedAt;
+                  if (!at) return latest;
+                  return !latest || at > latest ? at : latest;
+                }, undefined);
                 const isExpanded = expandedSubtopicId === subtopic.id;
 
                 return (
@@ -781,9 +844,32 @@ export default function SolutionPatternGrid() {
                           />
                         </p>
                         <p className="text-xs text-slate-500">{subtopic.description}</p>
-                        <p className="mt-1 text-[11px] text-slate-400">
-                          {clearedCount}/{allPatterns.length} · ★{subtopic.difficulty}
-                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                              practicedCount > 0
+                                ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-700 shadow-[0_0_14px_rgba(34,211,238,0.35)] dark:text-cyan-200'
+                                : 'border-slate-300 bg-slate-100 text-slate-500 dark:border-slate-700 dark:bg-slate-900'
+                            }`}
+                          >
+                            {practicedCount > 0 ? (
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                            ) : (
+                              <Circle className="h-3.5 w-3.5" />
+                            )}
+                            {practicedCount}/{allPatterns.length}パターン
+                          </span>
+                          <span className="text-[11px] text-slate-400">
+                            攻略済 {clearedCount} · ★{subtopic.difficulty}
+                            {lastPracticedAt ? ` · 最終 ${formatPracticeDate(lastPracticedAt)}` : ''}
+                          </span>
+                        </div>
+                        <div className="mt-2 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800/80">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-emerald-400 shadow-[0_0_10px_rgba(34,211,238,0.6)]"
+                            style={{ width: `${practicedPercent}%` }}
+                          />
+                        </div>
                       </button>
                       <button
                         type="button"

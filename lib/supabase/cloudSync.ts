@@ -32,6 +32,11 @@ import {
 import { useCatalogStore } from '@/lib/store/catalogStore';
 import { useCloudSyncStore } from '@/lib/store/cloudSyncStore';
 import { useDailyQuestStore } from '@/lib/store/dailyQuestStore';
+import {
+  normalizeDailyQuestMode,
+  normalizeExcludedUnitIds,
+  normalizePatternHistory,
+} from '@/lib/engine/patternHistory';
 import { useAppToastStore } from '@/lib/store/appToastStore';
 import { useUserStore } from '@/lib/store/userStore';
 
@@ -80,6 +85,9 @@ export function collectUserDataSnapshot(): UserProgressSnapshot {
     lastEnergyRefillDateISO: state.lastEnergyRefillDateISO,
     progressUpdatedAt: state.progressUpdatedAt ?? new Date().toISOString(),
     clearedPatternIds: [...new Set([...state.clearedPatternIds, ...state.masteredPatterns])],
+    patternHistory: state.patternHistory,
+    dailyQuestMode: state.dailyQuestMode,
+    excludedUnitIds: state.excludedUnitIds,
     discoveredPatterns: state.discoveredPatterns,
     patternNotes: state.patternNotes,
     patternCustomNames: state.patternCustomNames,
@@ -146,6 +154,16 @@ function snapshotFromState(state?: unknown): UserProgressSnapshot {
       : Array.isArray(source.masteredPatterns)
         ? (source.masteredPatterns as string[])
         : live.clearedPatternIds,
+    patternHistory: source.patternHistory
+      ? normalizePatternHistory(source.patternHistory)
+      : live.patternHistory,
+    dailyQuestMode:
+      source.dailyQuestMode !== undefined
+        ? normalizeDailyQuestMode(source.dailyQuestMode)
+        : live.dailyQuestMode,
+    excludedUnitIds: Array.isArray(source.excludedUnitIds)
+      ? normalizeExcludedUnitIds(source.excludedUnitIds)
+      : live.excludedUnitIds,
     discoveredPatterns: Array.isArray(source.discoveredPatterns)
       ? (source.discoveredPatterns as UserProgressSnapshot['discoveredPatterns'])
       : live.discoveredPatterns,
@@ -220,6 +238,9 @@ export function hydrateStoresFromSnapshot(snapshot: UserProgressSnapshot, userId
       progressUpdatedAt: snapshot.progressUpdatedAt,
       clearedPatternIds: mastered,
       masteredPatterns: mastered,
+      patternHistory: snapshot.patternHistory,
+      dailyQuestMode: snapshot.dailyQuestMode,
+      excludedUnitIds: snapshot.excludedUnitIds,
       discoveredPatterns: snapshot.discoveredPatterns,
       patternNotes: snapshot.patternNotes,
       patternCustomNames: snapshot.patternCustomNames,

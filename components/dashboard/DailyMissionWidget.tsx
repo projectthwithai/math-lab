@@ -8,7 +8,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
-import { CheckCircle2, Flame, Gift, Sparkles, Target, Zap } from 'lucide-react';
+import { CheckCircle2, Flame, Gift, History, Sparkles, Target, Zap } from 'lucide-react';
 
 import { useDailyQuestStore } from '@/lib/store/dailyQuestStore';
 import { useUserStore, isQuestStreakGrantedToday } from '@/lib/store/userStore';
@@ -18,17 +18,50 @@ import {
   SUBJECT_LABEL,
   buildQuestWorkspaceHref,
 } from '@/data/dailyQuests';
+import type { DailyQuestAutoReason } from '@/types/mathLab';
 import { formatStarDifficulty } from '@/lib/engine/difficultyScale';
 import { getUnitById } from '@/data/unitsData';
 import { DAILY_QUEST_ENERGY_REWARD } from '@/lib/engine/energyCosts';
-import DailyQuestSettingsModal from './DailyQuestSettingsModal';
+import DailyQuestSettingsModal, { type DailyQuestSettingsPayload } from './DailyQuestSettingsModal';
+
+const AUTO_REASON_BADGE: Record<DailyQuestAutoReason, { label: string; className: string }> = {
+  new: {
+    label: '未着手',
+    className: 'border-cyan-400/40 bg-cyan-400/10 text-cyan-700 dark:text-cyan-200',
+  },
+  weak: {
+    label: '弱点克服',
+    className: 'border-amber-400/40 bg-amber-400/10 text-amber-700 dark:text-amber-200',
+  },
+  review: {
+    label: '忘却復習',
+    className: 'border-emerald-400/40 bg-emerald-400/10 text-emerald-700 dark:text-emerald-200',
+  },
+};
+
+function AutoReasonBadge({ reason }: { reason: DailyQuestAutoReason }) {
+  const meta = AUTO_REASON_BADGE[reason];
+  return (
+    <span
+      className={`mt-1.5 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${meta.className}`}
+    >
+      {reason === 'review' ? <History className="h-3 w-3" /> : <Target className="h-3 w-3" />}
+      {meta.label}
+    </span>
+  );
+}
 
 export default function DailyMissionWidget() {
+
   const hasHydrated = useDailyQuestStore((state) => state.hasHydrated);
   const quests = useDailyQuestStore((state) => state.quests);
   const rewardsClaimedToday = useDailyQuestStore((state) => state.rewardsClaimedToday);
   const claimQuest = useDailyQuestStore((state) => state.claimQuest);
   const saveQuestSettings = useDailyQuestStore((state) => state.saveQuestSettings);
+  const applyAutoQuests = useDailyQuestStore((state) => state.applyAutoQuests);
+  const dailyQuestMode = useUserStore((state) => state.dailyQuestMode);
+  const excludedUnitIds = useUserStore((state) => state.excludedUnitIds);
+  const setDailyQuestPrefs = useUserStore((state) => state.setDailyQuestPrefs);
   const ensureToday = useDailyQuestStore((state) => state.ensureToday);
   const questCount = useDailyQuestStore((state) => state.questCount);
   const streakDays = useUserStore((state) => state.streakDays);
@@ -47,6 +80,13 @@ export default function DailyMissionWidget() {
   const streakGrantedToday = isQuestStreakGrantedToday(lastStreakGrantDateISO);
   const questsUntilStreak = Math.max(0, STREAK_QUEST_GOAL - completedCount);
 
+  /** 設定を保存し、即座にホームのデイリークエストへ反映する（自動モードも API 不使用） */
+  const handleSaveSettings = (payload: DailyQuestSettingsPayload) => {
+    setDailyQuestPrefs({ mode: payload.mode, excludedUnitIds: payload.excludedUnitIds });
+    if (payload.mode === 'auto' && applyAutoQuests(payload.questCount)) return;
+    saveQuestSettings(payload.questCount, payload.quests);
+  };
+
   const handleClaim = (id: string) => {
     const result = claimQuest(id);
     if (!result) return;
@@ -58,7 +98,13 @@ export default function DailyMissionWidget() {
     <section className="relative overflow-hidden rounded-2xl surface-panel p-4 backdrop-blur-md sm:p-5">
       <div className="relative mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-[11px] font-medium uppercase tracking-widest text-slate-500">Daily Quest</p>
+          <p className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-widest text-slate-500">
+            Daily Quest
+            <span className="inline-flex items-center gap-1 rounded-full border border-cyan-400/40 bg-cyan-400/10 px-2 py-0.5 text-[10px] font-bold normal-case tracking-normal text-cyan-700 dark:text-cyan-200">
+              <Sparkles className="h-3 w-3" />
+              {dailyQuestMode === 'auto' ? '自動おまかせ' : 'カスタム'}
+            </span>
+          </p>
           <h2 className="mt-1 flex items-center gap-2 text-lg font-semibold tracking-tight text-slate-900 dark:text-zinc-100 sm:text-xl">
             <Target className="h-5 w-5 text-amber-500 dark:text-amber-400" />
             本日のデイリークエスト
@@ -141,6 +187,7 @@ export default function DailyMissionWidget() {
                   </span>
                 </div>
                 <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white">{quest.title}</h3>
+                {quest.autoReason && <AutoReasonBadge reason={quest.autoReason} />}
                 <p className="mt-1 text-xs text-slate-500">
                   {quest.subjects.map((subject) => SUBJECT_LABEL[subject]).join('・') || '理数'}
                   {unitSummary ? ` ／ ${unitSummary}${quest.unitIds.length > 2 ? ' 他' : ''}` : ''}
@@ -160,6 +207,7 @@ export default function DailyMissionWidget() {
                   </span>
                 </div>
                 <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white">{quest.title}</h3>
+                {quest.autoReason && <AutoReasonBadge reason={quest.autoReason} />}
                 <p className="mt-1 flex-1 text-xs text-slate-500">
                   {quest.subjects.map((subject) => SUBJECT_LABEL[subject]).join('・') || '理数'}
                   {unitSummary ? ` ／ ${unitSummary}${quest.unitIds.length > 2 ? ' 他' : ''}` : ''}
@@ -210,8 +258,10 @@ export default function DailyMissionWidget() {
         <DailyQuestSettingsModal
           questCount={questCount}
           quests={quests}
+          mode={dailyQuestMode}
+          excludedUnitIds={excludedUnitIds}
           onClose={() => setSettingsOpen(false)}
-          onSave={(nextCount, nextQuests) => saveQuestSettings(nextCount, nextQuests)}
+          onSave={handleSaveSettings}
         />
       )}
     </section>
