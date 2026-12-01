@@ -87,6 +87,12 @@ create table if not exists public.user_app_data (
   updated_at timestamptz not null default now()
 );
 
+-- アプリは基本列（user_id, xp, level, streak_days, energy, updated_at）と、
+-- それ以外の全データを格納する app_state(jsonb) だけを読み書きする。
+-- 既存テーブルにも必ず app_state を追加する（個別カラムの不一致エラー対策）。
+alter table public.user_app_data
+  add column if not exists app_state jsonb not null default '{}'::jsonb;
+
 alter table public.user_app_data enable row level security;
 
 create policy "user_app_data_select_own"

@@ -60,32 +60,64 @@ export interface UserProgressSnapshot {
   solvedProblems: SolvedProblemRecord[];
 }
 
-export interface UserAppDataRow {
+/**
+ * `user_app_data` へ書き込む行。トップレベルは「確実に存在する」基本列だけに限定する。
+ * それ以外の学習データはすべて `app_state`（JSONB 1 カラム）に入れ、
+ * 個別カラムの有無（`consecutive_correct` など）でスキーマ不一致エラーが起きないようにする。
+ */
+export interface UserAppDataWriteRow {
   user_id: string;
   xp: number;
   level: number;
   streak_days: number;
-  last_active_date_iso: string | null;
-  last_streak_grant_date_iso: string | null;
   energy: number;
-  max_energy: number;
-  last_energy_refill_date_iso: string | null;
-  mastered_pattern_ids: string[];
-  discovered_patterns: SolutionPattern[];
-  pattern_notes: PatternNotesMap;
-  pattern_custom_names: Record<string, string>;
-  pattern_variant_counts: Record<string, number>;
-  pattern_variants: Record<string, PatternVariant[]>;
-  custom_files: CustomProblemFile[];
-  unlocked_weapon_ids: string[];
-  mastered_weapon_ids: string[];
-  current_difficulty: number;
-  consecutive_correct: number;
-  consecutive_incorrect: number;
-  solution_notes: Record<string, CustomSolutionNote>;
-  daily_quests: DailyQuestCloudSnapshot | null;
-  solved_problems: SolvedProblemRecord[];
+  app_state: AppStatePayload;
+  updated_at: string;
+}
+
+/** `app_state` JSONB の中身（UserProgressSnapshot から xp / streakDays / energy を除いたもの） */
+export type AppStatePayload = Omit<UserProgressSnapshot, 'totalXp' | 'streakDays' | 'energy'> & {
+  /** app_state 自体の版。将来の構造変更用 */
+  schemaVersion: number;
+  /** 旧称との互換用（clearedPatternIds と同一） */
+  masteredPatterns: string[];
+};
+
+export const APP_STATE_SCHEMA_VERSION = 1;
+
+/**
+ * 読み込み側の行。基本列 + `app_state`。旧スキーマの個別カラムは「あれば読む」ためだけに
+ * すべて optional で持つ（後方互換のフォールバック。書き込みには使わない）。
+ */
+export interface UserAppDataRow {
+  user_id: string;
+  xp?: number | null;
+  level?: number | null;
+  streak_days?: number | null;
+  energy?: number | null;
+  app_state?: Partial<AppStatePayload> | null;
   updated_at?: string;
+
+  // --- 旧スキーマの個別カラム（読み込みフォールバック専用） ---
+  last_active_date_iso?: string | null;
+  last_streak_grant_date_iso?: string | null;
+  max_energy?: number | null;
+  last_energy_refill_date_iso?: string | null;
+  mastered_pattern_ids?: string[] | null;
+  discovered_patterns?: SolutionPattern[] | null;
+  pattern_notes?: PatternNotesMap | null;
+  pattern_custom_names?: Record<string, string> | null;
+  pattern_variant_counts?: Record<string, number> | null;
+  pattern_variants?: Record<string, PatternVariant[]> | null;
+  custom_files?: CustomProblemFile[] | null;
+  unlocked_weapon_ids?: string[] | null;
+  mastered_weapon_ids?: string[] | null;
+  current_difficulty?: number | null;
+  consecutive_correct?: number | null;
+  consecutive_incorrect?: number | null;
+  solution_notes?: Record<string, CustomSolutionNote> | null;
+  daily_quests?: DailyQuestCloudSnapshot | null;
+  solved_problems?: SolvedProblemRecord[] | null;
 }
 
 /** 旧 user_progress 行。初回だけ読んで user_app_data へ移す */
@@ -376,82 +408,124 @@ function mergeDailyQuests(
 }
 
 /**
- * `user_app_data` のスネークケース列 <-> Zustand のキャメルケース変数 の 1 対 1 対応表。
- * 読み書きは必ず下の `snapshotToAppDataRow` / `appDataRowToSnapshot` の 2 関数だけを通す。
+ * `user_app_data` の保存構造。
  *
- *   user_id                <-> (auth.getUser() の user.id)
- *   xp                     <-> totalXp（旧称 xp）
- *   level                  <-> level（xp から再計算）
- *   streak_days            <-> streakDays
- *   energy                 <-> energy
- *   mastered_pattern_ids   <-> masteredPatterns / clearedPatternIds
- *   custom_files           <-> customFiles
- *   pattern_notes          <-> patternNotes
- *   solved_problems        <-> 解答・ミス履歴（スキーマ上の列名は solved_problems。`mistake_history` 列は存在しない）
- *   daily_quests           <-> dailyQuests（useDailyQuestStore）
+ * 【書き込み】トップレベルは確実に存在する基本列のみ:
+ *   user_id     <-> (auth.getUser() の user.id)
+ *   xp          <-> totalXp
+ *   level       <-> level（xp から再計算）
+ *   streak_days <-> streakDays
+ *   energy      <-> energy
+ *   app_state   <-> 上記以外のすべて（JSONB 1 カラム）
+ *                   consecutiveCorrect / consecutiveIncorrect / masteredPatterns / customFiles /
+ *                   patternNotes / dailyQuests / discoveredPatterns / solvedProblems（解答・ミス履歴）など
+ *   updated_at
+ * 個別カラムは一切送らないので、`Could not find the '...' column` のスキーマ不一致は起こらない。
  *
- * 上記以外の列（discovered_patterns, pattern_variants, solution_notes など）も同様に明示マッピングする。
+ * 【読み込み】基本列 + app_state を合成して復元する。app_state に無い項目は、
+ * 旧スキーマの個別カラム（あれば）にフォールバックする。
  */
-export function snapshotToAppDataRow(userId: string, snapshot: UserProgressSnapshot): UserAppDataRow {
+export function snapshotToAppDataRow(userId: string, snapshot: UserProgressSnapshot): UserAppDataWriteRow {
   const xpInfo = calculateLevelFromTotalXp(snapshot.totalXp);
+  const cleared = uniqueStrings(snapshot.clearedPatternIds);
+  const rest: Partial<UserProgressSnapshot> = { ...snapshot };
+  delete rest.totalXp;
+  delete rest.streakDays;
+  delete rest.energy;
   return {
     user_id: userId,
     xp: snapshot.totalXp,
     level: xpInfo.level,
     streak_days: snapshot.streakDays,
-    last_active_date_iso: snapshot.lastActiveDateISO,
-    last_streak_grant_date_iso: snapshot.lastStreakGrantDateISO,
     energy: snapshot.energy,
-    max_energy: DEFAULT_MAX_ENERGY,
-    last_energy_refill_date_iso: snapshot.lastEnergyRefillDateISO,
-    mastered_pattern_ids: uniqueStrings(snapshot.clearedPatternIds),
-    discovered_patterns: snapshot.discoveredPatterns,
-    pattern_notes: snapshot.patternNotes,
-    pattern_custom_names: snapshot.patternCustomNames,
-    pattern_variant_counts: snapshot.patternVariantCounts,
-    pattern_variants: snapshot.patternVariants,
-    custom_files: snapshot.customFiles,
-    unlocked_weapon_ids: snapshot.unlockedWeaponIds,
-    mastered_weapon_ids: snapshot.masteredWeaponIds,
-    current_difficulty: snapshot.currentDifficulty,
-    consecutive_correct: snapshot.consecutiveCorrect,
-    consecutive_incorrect: snapshot.consecutiveIncorrect,
-    solution_notes: snapshot.solutionNotes,
-    daily_quests: snapshot.dailyQuests,
-    solved_problems: snapshot.solvedProblems,
+    app_state: {
+      ...(rest as Omit<UserProgressSnapshot, 'totalXp' | 'streakDays' | 'energy'>),
+      maxEnergy: DEFAULT_MAX_ENERGY,
+      clearedPatternIds: cleared,
+      masteredPatterns: cleared,
+      schemaVersion: APP_STATE_SCHEMA_VERSION,
+    },
     updated_at: snapshot.progressUpdatedAt ?? new Date().toISOString(),
   };
 }
 
+function pickString(...values: unknown[]): string | null {
+  for (const value of values) {
+    if (typeof value === 'string') return value;
+  }
+  return null;
+}
+
+function pickNumber(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+  }
+  return undefined;
+}
+
+function pickArray<T>(...values: unknown[]): T[] {
+  for (const value of values) {
+    if (Array.isArray(value)) return value as T[];
+  }
+  return [];
+}
+
+function pickObject(...values: unknown[]): Record<string, unknown> {
+  for (const value of values) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      return value as Record<string, unknown>;
+    }
+  }
+  return {};
+}
+
+/** 基本列 + `app_state` から復元。app_state に無い項目は旧スキーマの個別カラムへフォールバックする */
 export function appDataRowToSnapshot(row: UserAppDataRow): UserProgressSnapshot {
-  const mastered = Array.isArray(row.mastered_pattern_ids) ? row.mastered_pattern_ids : [];
-  const patternNotes = normalizePatternNotes(row.pattern_notes);
+  const state = asRecord(row.app_state);
+
+  const mastered = uniqueStrings(
+    pickArray<string>(state.clearedPatternIds, state.masteredPatterns, row.mastered_pattern_ids)
+  );
+  const patternNotes = normalizePatternNotes(pickObject(state.patternNotes, row.pattern_notes));
+  const dailyQuestSource = pickObject(state.dailyQuests, row.daily_quests);
+
   return {
-    totalXp: row.xp ?? 0,
-    streakDays: row.streak_days ?? 0,
-    lastActiveDateISO: row.last_active_date_iso ?? null,
-    lastStreakGrantDateISO: row.last_streak_grant_date_iso ?? null,
-    energy: row.energy ?? DEFAULT_MAX_ENERGY,
+    totalXp: pickNumber(row.xp, state.totalXp) ?? 0,
+    streakDays: pickNumber(row.streak_days, state.streakDays) ?? 0,
+    lastActiveDateISO: pickString(state.lastActiveDateISO, row.last_active_date_iso),
+    lastStreakGrantDateISO: pickString(state.lastStreakGrantDateISO, row.last_streak_grant_date_iso),
+    energy: pickNumber(row.energy, state.energy) ?? DEFAULT_MAX_ENERGY,
     maxEnergy: DEFAULT_MAX_ENERGY,
-    lastEnergyRefillDateISO: row.last_energy_refill_date_iso ?? null,
+    lastEnergyRefillDateISO: pickString(state.lastEnergyRefillDateISO, row.last_energy_refill_date_iso),
     progressUpdatedAt: row.updated_at ?? null,
-    clearedPatternIds: uniqueStrings(mastered),
-    discoveredPatterns: normalizeDiscovered(row.discovered_patterns),
+    clearedPatternIds: mastered,
+    discoveredPatterns: normalizeDiscovered(pickArray(state.discoveredPatterns, row.discovered_patterns)),
     patternNotes,
-    patternCustomNames: normalizeStringRecord(row.pattern_custom_names),
-    patternVariantCounts: normalizeNumberRecord(row.pattern_variant_counts),
-    patternVariants: normalizePatternVariants(row.pattern_variants),
-    customFiles: normalizeCustomFiles(row.custom_files),
-    unlockedWeaponIds: Array.isArray(row.unlocked_weapon_ids) ? row.unlocked_weapon_ids : [],
-    masteredWeaponIds: Array.isArray(row.mastered_weapon_ids) ? row.mastered_weapon_ids : [],
-    currentDifficulty: clampDifficulty(row.current_difficulty ?? DEFAULT_DIFFICULTY),
+    patternCustomNames: normalizeStringRecord(
+      pickObject(state.patternCustomNames, row.pattern_custom_names)
+    ),
+    patternVariantCounts: normalizeNumberRecord(
+      pickObject(state.patternVariantCounts, row.pattern_variant_counts)
+    ),
+    patternVariants: normalizePatternVariants(pickObject(state.patternVariants, row.pattern_variants)),
+    customFiles: normalizeCustomFiles(pickArray(state.customFiles, row.custom_files)),
+    unlockedWeaponIds: pickArray<string>(state.unlockedWeaponIds, row.unlocked_weapon_ids),
+    masteredWeaponIds: pickArray<string>(state.masteredWeaponIds, row.mastered_weapon_ids),
+    currentDifficulty: clampDifficulty(
+      pickNumber(state.currentDifficulty, row.current_difficulty) ?? DEFAULT_DIFFICULTY
+    ),
     difficultyScaleVersion: DIFFICULTY_SCALE_VERSION,
-    consecutiveCorrect: row.consecutive_correct ?? 0,
-    consecutiveIncorrect: row.consecutive_incorrect ?? 0,
-    solutionNotes: row.solution_notes ?? {},
-    strategyOverrides: {},
-    dailyQuests: normalizeDailyQuestSnapshot(row.daily_quests),
-    solvedProblems: normalizeSolvedProblems(row.solved_problems),
+    consecutiveCorrect: pickNumber(state.consecutiveCorrect, row.consecutive_correct) ?? 0,
+    consecutiveIncorrect: pickNumber(state.consecutiveIncorrect, row.consecutive_incorrect) ?? 0,
+    solutionNotes: pickObject(
+      state.solutionNotes,
+      row.solution_notes
+    ) as UserProgressSnapshot['solutionNotes'],
+    strategyOverrides: pickObject(state.strategyOverrides) as UserProgressSnapshot['strategyOverrides'],
+    dailyQuests: normalizeDailyQuestSnapshot(dailyQuestSource),
+    solvedProblems: normalizeSolvedProblems(
+      pickArray(state.solvedProblems, state.mistakeHistory, row.solved_problems)
+    ),
   };
 }
 
