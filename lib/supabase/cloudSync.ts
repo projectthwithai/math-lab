@@ -233,6 +233,8 @@ export function hydrateStoresFromSnapshot(snapshot: UserProgressSnapshot, userId
       consecutiveCorrect: snapshot.consecutiveCorrect,
       consecutiveIncorrect: snapshot.consecutiveIncorrect,
       isGuestDemo: false,
+      // このストアの持ち主を明示（リロード後・別アカウントログイン時の汚染検知に使う）
+      ...(userId ? { currentSyncedUserId: userId } : {}),
     });
     replaceAllCustomSolutionNotes(snapshot.solutionNotes);
     replaceAllPatternOverrides(snapshot.strategyOverrides);
@@ -254,6 +256,57 @@ export function hydrateStoresFromSnapshot(snapshot: UserProgressSnapshot, userId
   } finally {
     applyingRemote = false;
   }
+}
+
+/**
+ * 端末に残っている学習データを完全に消して、真っさらな初期値（XP=0 / Level=1 / 空配列）に戻す。
+ * Zustand ストア・デイリークエスト・LocalStorage キャッシュ（解法ノート・戦略メモ・解答履歴・旧発掘パターン）が対象。
+ * ログアウト時と、ログインユーザー ID が変わった瞬間に呼ぶ。
+ */
+export function resetAllLocalUserData(): void {
+  const wasApplying = applyingRemote;
+  applyingRemote = true; // リセット中の set が自動保存（Push）を予約しないように
+  try {
+    if (pushTimer) {
+      clearTimeout(pushTimer);
+      pushTimer = null;
+    }
+    useUserStore.getState().resetToDefault();
+    useDailyQuestStore.getState().resetToDefault();
+    replaceAllCustomSolutionNotes({});
+    replaceAllPatternOverrides({});
+    replaceAllSolvedProblemRecords([]);
+    lastPushedAt = null;
+  } finally {
+    applyingRemote = wasApplying;
+  }
+}
+
+/**
+ * 認証セッション確立後、クラウド取得より前に呼ぶ。
+ * ストアの持ち主（currentSyncedUserId）が今回の user.id と違えば（ゲスト領域・別アカウント含む）完全リセットし、
+ * その後で今回の user.id を持ち主として記録する。
+ * @returns リセットを行ったか
+ */
+export function bindStoresToUser(userId: string): boolean {
+  const owner = useUserStore.getState().currentSyncedUserId;
+  let didReset = false;
+  if (owner !== userId) {
+    console.info('[cloudSync] ストアの持ち主が変わったため、ローカルデータを初期化します', {
+      from: owner ?? 'guest',
+      to: userId,
+    });
+    resetAllLocalUserData();
+    didReset = true;
+  }
+  useUserStore.getState().setCurrentSyncedUserId(userId);
+  return didReset;
+}
+
+/** ログアウト時: 以前ログインしていた端末のデータだけを消す（ゲストの体験データはそのまま残す） */
+export function resetLocalDataOnSignOut(): void {
+  if (useUserStore.getState().currentSyncedUserId === null) return;
+  resetAllLocalUserData();
 }
 
 function extractErrorMessage(error: unknown): string {
@@ -283,7 +336,8 @@ function isNoRowResult(error: unknown): boolean {
 function markCloudSynced(): void {
   useCloudSyncStore.getState().setSynced();
   const toast = useAppToastStore.getState();
-  if (toast.message?.includes('クラウド同期')) {
+  // 前回の失敗通知だけを消す（手動同期の完了メッセージなどは消さない）
+  if (toast.message?.startsWith('同期エラー')) {
     toast.clearToast();
   }
 }
@@ -305,10 +359,18 @@ function logSyncError(context: string, error: unknown): void {
   });
 }
 
+/** 1 回目の失敗。握りつぶさずコンソールへ出し、自動で 1 回だけ再試行する */
 function notifyCloudSyncRetry(error: unknown, context: string): void {
   logSyncError(context, error);
   useCloudSyncStore.getState().setSyncing();
-  useAppToastStore.getState().showToast('クラウド同期を再試行しています', 'info');
+}
+
+/** 再試行も失敗した最終エラー。画面に `同期エラー: ${error.message}` を出し、インジケーターも赤にする */
+function reportCloudSyncFailure(error: unknown, context: string): void {
+  logSyncError(context, error);
+  const message = extractErrorMessage(error);
+  useCloudSyncStore.getState().setError(message);
+  useAppToastStore.getState().showToast(`同期エラー: ${message}`, 'error');
 }
 
 type BrowserSupabase = NonNullable<ReturnType<typeof getSupabaseBrowserClient>>;
@@ -322,6 +384,7 @@ async function resolveAuthUserId(supabase: BrowserSupabase, hintUserId?: string)
   const { data, error } = await supabase.auth.getUser();
   if (error) throw error;
   const authId = data.user?.id;
+  useCloudSyncStore.getState().setAccountEmail(data.user?.email ?? null);
   if (!authId) throw new Error('認証セッションがありません（auth.getUser() がユーザーを返しませんでした）');
   if (hintUserId && hintUserId !== authId) {
     console.warn('[cloudSync] 渡されたユーザー ID と auth.getUser() の ID が異なるため、後者を使用します', {
@@ -374,6 +437,10 @@ async function loadUserDataFromCloudOnce(hintUserId: string): Promise<boolean> {
   useCloudSyncStore.getState().setSyncing();
   const userId = await resolveAuthUserId(supabase, hintUserId);
 
+  // ① 持ち主の記録と、別ユーザーならストア完全リセット（クラウド取得より前に必ず行う）
+  bindStoresToUser(userId);
+
+  // ② 該当 user_id のレコードを SELECT
   const { data, error } = await supabase
     .from(USER_APP_DATA_TABLE)
     .select('*')
@@ -384,6 +451,7 @@ async function loadUserDataFromCloudOnce(hintUserId: string): Promise<boolean> {
     throw error;
   }
 
+  // ③ データがあればクラウドで完全上書き（LocalStorage には負けない）
   if (data) {
     hydrateStoresFromSnapshot(appDataRowToSnapshot(data as UserAppDataRow), userId);
     lastPushedAt = (data as UserAppDataRow).updated_at ?? null;
@@ -393,7 +461,8 @@ async function loadUserDataFromCloudOnce(hintUserId: string): Promise<boolean> {
     return true;
   }
 
-  // 本当に行が無い（初回ログイン）ことを確認できた場合に限り、初期レコードを INSERT する。
+  // ④ 行が無い（新規アカウント）場合。他アカウント・ゲストのデータは bindStoresToUser で消去済みなので、
+  //    ストアは完全な初期値（XP=0 / Level=1 / 空ファイル）のまま新規 INSERT する。
   await insertInitialUserRow(userId);
   useCloudSyncStore.getState().setHydratedFromCloud(true);
   markCloudSynced();
@@ -407,8 +476,7 @@ async function loadUserDataFromCloudOnce(hintUserId: string): Promise<boolean> {
 export async function loadUserDataFromCloud(userId: string): Promise<boolean> {
   if (!userId || !isSupabaseConfigured()) return false;
   if (!getSupabaseBrowserClient()) {
-    logSyncError('クラウド読込に失敗しました', new Error('Supabase クライアントを初期化できません'));
-    useAppToastStore.getState().showToast('クラウド同期を再試行しています', 'info');
+    reportCloudSyncFailure(new Error('Supabase クライアントを初期化できません'), 'クラウド読込に失敗しました');
     return false;
   }
 
@@ -421,8 +489,7 @@ export async function loadUserDataFromCloud(userId: string): Promise<boolean> {
       return await loadUserDataFromCloudOnce(userId);
     } catch (retryError) {
       // 読込に失敗している間は isHydratedFromCloud が false のままなので、自動保存はブロックされ続ける。
-      logSyncError('クラウド同期の再試行に失敗しました', retryError);
-      useCloudSyncStore.getState().setSyncing();
+      reportCloudSyncFailure(retryError, 'user_app_data の読込（再試行）に失敗しました');
       return false;
     }
   }
@@ -444,8 +511,7 @@ export async function saveUserDataToCloud(hintUserId: string, state?: unknown): 
 
   const supabase = getSupabaseBrowserClient();
   if (!supabase) {
-    logSyncError('クラウド保存に失敗しました', new Error('Supabase クライアントを初期化できません'));
-    useAppToastStore.getState().showToast('クラウド同期を再試行しています', 'info');
+    reportCloudSyncFailure(new Error('Supabase クライアントを初期化できません'), 'クラウド保存に失敗しました');
     return false;
   }
 
@@ -455,12 +521,22 @@ export async function saveUserDataToCloud(hintUserId: string, state?: unknown): 
   try {
     userId = await resolveAuthUserId(supabase, hintUserId);
   } catch (error) {
-    notifyCloudSyncRetry(error, 'auth.getUser() によるセッション取得に失敗しました');
+    reportCloudSyncFailure(error, 'auth.getUser() によるセッション取得に失敗しました');
     return false;
   }
 
   // getUser() の待機中にロックが閉じられた（サインアウト・別ユーザー）場合は保存しない。
   if (!useCloudSyncStore.getState().isHydratedFromCloud) return false;
+
+  // ストアの持ち主と認証ユーザーが違う場合は、他人のデータを書き込まないよう必ず止める。
+  const owner = useUserStore.getState().currentSyncedUserId;
+  if (owner !== userId) {
+    console.error('[cloudSync] ストアの持ち主と認証ユーザーが一致しないため保存を中止しました', {
+      owner,
+      userId,
+    });
+    return false;
+  }
 
   const snapshot = snapshotFromState(state);
   const updatedAt = new Date().toISOString();
@@ -491,8 +567,7 @@ export async function saveUserDataToCloud(hintUserId: string, state?: unknown): 
       markCloudSynced();
       return true;
     } catch (retryError) {
-      logSyncError('クラウド保存の再試行に失敗しました', retryError);
-      useCloudSyncStore.getState().setSyncing();
+      reportCloudSyncFailure(retryError, 'user_app_data の保存（再試行）に失敗しました');
       return false;
     }
   }
@@ -550,16 +625,22 @@ export function syncNowWithCloud(): Promise<boolean> {
     if (useCloudSyncStore.getState().isHydratedFromCloud) {
       const pushed = await saveUserDataToCloud(userId, collectUserDataSnapshot());
       if (!pushed) {
-        toast.showToast('クラウドへの保存に失敗しました。通信状況を確認してください', 'error');
+        // 具体的な理由は reportCloudSyncFailure が `同期エラー: ○○` として表示済み。未表示の場合だけ補う。
+        if (useCloudSyncStore.getState().status !== 'error') {
+          toast.showToast('同期エラー: クラウドへ保存できませんでした', 'error');
+        }
         return false;
       }
     }
     const pulled = await loadUserDataFromCloud(userId);
     if (!pulled) {
-      toast.showToast('クラウドからの取得に失敗しました。通信状況を確認してください', 'error');
+      if (useCloudSyncStore.getState().status !== 'error') {
+        toast.showToast('同期エラー: クラウドから取得できませんでした', 'error');
+      }
       return false;
     }
-    toast.showToast('クラウドと同期しました', 'success');
+    const email = useCloudSyncStore.getState().accountEmail;
+    toast.showToast(`クラウド同期完了${email ? ` (Account: ${email})` : ''}`, 'success');
     return true;
   })().finally(() => {
     manualSyncInflight = null;

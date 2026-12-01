@@ -19,6 +19,9 @@ interface CloudSyncState {
    * 空の新規端末がクラウド上の既存データを上書き消去するのを防ぐロック。
    */
   isHydratedFromCloud: boolean;
+  /** 同期に使っているアカウントのメールアドレス（auth.getUser() 由来。表示専用） */
+  accountEmail: string | null;
+  setAccountEmail: (email: string | null) => void;
   setAuthenticated: (value: boolean) => void;
   setHydratedFromCloud: (value: boolean) => void;
   setLocal: () => void;
@@ -33,16 +36,25 @@ export const useCloudSyncStore = create<CloudSyncState>((set) => ({
   errorMessage: null,
   isAuthenticated: false,
   isHydratedFromCloud: false,
+  accountEmail: null,
+  setAccountEmail: (email) => set({ accountEmail: email }),
   setAuthenticated: (value) =>
     set((state) => ({
       isAuthenticated: value,
       status: value ? state.status : 'local',
       errorMessage: value ? state.errorMessage : null,
       isHydratedFromCloud: value ? state.isHydratedFromCloud : false,
+      accountEmail: value ? state.accountEmail : null,
     })),
   setHydratedFromCloud: (value) => set({ isHydratedFromCloud: value }),
   setLocal: () =>
-    set({ status: 'local', isAuthenticated: false, errorMessage: null, isHydratedFromCloud: false }),
+    set({
+      status: 'local',
+      isAuthenticated: false,
+      errorMessage: null,
+      isHydratedFromCloud: false,
+      accountEmail: null,
+    }),
   setSyncing: () => set({ status: 'syncing', errorMessage: null }),
   setSynced: () =>
     set({

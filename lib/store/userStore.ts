@@ -305,6 +305,12 @@ interface UserStoreState {
   clearStreakCelebration: () => void;
   /** ログイン後など、端末ロックをユーザーID付きで再適用する */
   applyDeviceEnergyLock: (userId?: string | null) => void;
+
+  /** このストア（と localStorage キャッシュ）の持ち主の Google アカウント ID。null はゲスト領域 */
+  currentSyncedUserId: string | null;
+  setCurrentSyncedUserId: (userId: string | null) => void;
+  /** 学習データを完全初期化（XP=0, Level=1, 空配列）し、localStorage キャッシュも消す */
+  resetToDefault: () => void;
   /** 1問解答した結果を反映する（XP付与・難易度適応・パターン攻略記録。Energyは消費しない） */
   recordAnswer: (params: RecordAnswerParams) => XpGainResult;
   /** 明示的にパターンを攻略済みにする（recordAnswerを経由しないケース用） */
@@ -366,41 +372,73 @@ interface UserStoreState {
   isProblemPracticed: (problemId: string) => boolean;
 }
 
+/**
+ * 学習データの完全な初期値（XP=0 / Level=1 / 空配列・空オブジェクト）。
+ * 初期 state と `resetToDefault()` の両方がこの関数を使い、常に同じ「真っさらな状態」になる。
+ * `isDeveloper`（Auth から再計算）と `hasHydrated` は学習データではないので含めない。
+ */
+function createDefaultUserData() {
+  return {
+    totalXp: 0,
+    level: 1,
+    xpIntoCurrentLevel: 0,
+    xpRequiredForNextLevel: 80,
+
+    streakDays: 0,
+    lastActiveDateISO: null as string | null,
+    lastStreakGrantDateISO: null as string | null,
+    pendingStreakCelebration: null as number | null,
+
+    energy: DEFAULT_MAX_ENERGY,
+    maxEnergy: DEFAULT_MAX_ENERGY,
+    lastEnergyRefillDateISO: null as string | null,
+    isGuestDemo: false,
+    progressUpdatedAt: null as string | null,
+
+    clearedPatternIds: [] as string[],
+    masteredPatterns: [] as string[],
+    discoveredPatterns: [] as SolutionPattern[],
+    patternNotes: {} as PatternNotesMap,
+    patternCustomNames: {} as Record<string, string>,
+    patternVariantCounts: {} as Record<string, number>,
+    patternVariants: {} as Record<string, PatternVariant[]>,
+    customFiles: [] as CustomProblemFile[],
+    unlockedWeaponIds: [] as string[],
+    masteredWeaponIds: [] as string[],
+
+    currentDifficulty: DEFAULT_DIFFICULTY,
+    difficultyScaleVersion: DIFFICULTY_SCALE_VERSION,
+    consecutiveCorrect: 0,
+    consecutiveIncorrect: 0,
+  };
+}
+
+/** localStorage 上のこのストアのキャッシュ。アカウントを跨いで使い回さないよう、切替時に必ず消す */
+export const USER_STORE_STORAGE_KEY = 'math-lab:user-store';
+
 export const useUserStore = create<UserStoreState>()(
   persist(
     (set, get) => ({
-      totalXp: 0,
-      level: 1,
-      xpIntoCurrentLevel: 0,
-      xpRequiredForNextLevel: 80,
-
-      streakDays: 0,
-      lastActiveDateISO: null,
-      lastStreakGrantDateISO: null,
-      pendingStreakCelebration: null,
-
-      energy: DEFAULT_MAX_ENERGY,
-      maxEnergy: DEFAULT_MAX_ENERGY,
-      lastEnergyRefillDateISO: null,
+      ...createDefaultUserData(),
       isDeveloper: false,
-      isGuestDemo: false,
-      progressUpdatedAt: null,
 
-      clearedPatternIds: [],
-      masteredPatterns: [],
-      discoveredPatterns: [],
-      patternNotes: {},
-      patternCustomNames: {},
-      patternVariantCounts: {},
-      patternVariants: {},
-      customFiles: [],
-      unlockedWeaponIds: [],
-      masteredWeaponIds: [],
+      // このストアの中身が「どの Google アカウントのデータか」。null はゲスト（未ログイン）領域。
+      // localStorage にも永続化され、リロード後・別アカウントでのログイン時に汚染を検知するのに使う。
+      currentSyncedUserId: null,
+      setCurrentSyncedUserId: (userId) => set({ currentSyncedUserId: userId }),
 
-      currentDifficulty: DEFAULT_DIFFICULTY,
-      difficultyScaleVersion: DIFFICULTY_SCALE_VERSION,
-      consecutiveCorrect: 0,
-      consecutiveIncorrect: 0,
+      resetToDefault: () => {
+        set({ ...createDefaultUserData(), currentSyncedUserId: null });
+        // localStorage キャッシュも完全初期化する（直後の set で初期値が書き直される）。
+        try {
+          useUserStore.persist.clearStorage();
+          if (typeof window !== 'undefined') {
+            window.localStorage.removeItem(LEGACY_DISCOVERED_PATTERNS_KEY);
+          }
+        } catch (error) {
+          console.error('[userStore] localStorage キャッシュの初期化に失敗しました', error);
+        }
+      },
 
       hasHydrated: false,
       setHasHydrated: (value) => set({ hasHydrated: value }),
@@ -869,7 +907,7 @@ export const useUserStore = create<UserStoreState>()(
       },
     }),
     {
-      name: 'math-lab:user-store',
+      name: USER_STORE_STORAGE_KEY,
       storage: createJSONStorage(() => localStorage),
       // SSR時にlocalStorageへアクセスしないよう、自動ハイドレーションを無効化。
       // `UserStoreHydrator`がマウント後に明示的に`rehydrate()`する。
@@ -916,6 +954,10 @@ export const useUserStore = create<UserStoreState>()(
           // 開発者フラグは Auth メール判定のみ。localStorage 改ざんは無効化する。
           isDeveloper: false,
           isGuestDemo: incoming.isGuestDemo === true,
+          currentSyncedUserId:
+            typeof incoming.currentSyncedUserId === 'string' && incoming.currentSyncedUserId.length > 0
+              ? incoming.currentSyncedUserId
+              : null,
           unlockedWeaponIds: Array.isArray(incoming.unlockedWeaponIds)
             ? incoming.unlockedWeaponIds
             : current.unlockedWeaponIds,

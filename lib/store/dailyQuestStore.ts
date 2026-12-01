@@ -32,6 +32,8 @@ interface DailyQuestState {
   rewardsClaimedToday: number;
   hasHydrated: boolean;
   setHasHydrated: (value: boolean) => void;
+  /** アカウント切替・ログアウト時にデイリークエスト進捗を初期化する */
+  resetToDefault: () => void;
   ensureToday: () => void;
   saveQuestSettings: (questCount: number, quests: CustomDailyQuest[]) => void;
   completeQuest: (id: string) => void;
@@ -57,6 +59,20 @@ export const useDailyQuestStore = create<DailyQuestState>()(
       rewardsClaimedToday: 0,
       hasHydrated: false,
       setHasHydrated: (value) => set({ hasHydrated: value }),
+
+      resetToDefault: () => {
+        set({
+          dateISO: '',
+          questCount: DEFAULT_DAILY_QUEST_COUNT,
+          quests: createDefaultDailyQuests(),
+          rewardsClaimedToday: 0,
+        });
+        try {
+          useDailyQuestStore.persist.clearStorage();
+        } catch (error) {
+          console.error('[dailyQuestStore] localStorage キャッシュの初期化に失敗しました', error);
+        }
+      },
 
       ensureToday: () => {
         const today = getTodayISODate();

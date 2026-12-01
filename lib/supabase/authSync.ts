@@ -11,8 +11,10 @@ import { isSupabaseConfigured, isSupabaseNetworkError } from '@/lib/supabase/con
 import { USER_APP_DATA_TABLE, type UserAppDataRow } from '@/lib/supabase/progress';
 import {
   applyRemoteAppDataRow,
+  bindStoresToUser,
   flushCloudSave,
   loadUserDataFromCloud,
+  resetLocalDataOnSignOut,
   setCloudSyncUserId,
 } from '@/lib/supabase/cloudSync';
 import { useUserStore } from '@/lib/store/userStore';
@@ -82,6 +84,9 @@ async function handleSignedIn(user: User): Promise<void> {
   const sameUser = signedInUser?.id === user.id;
   signedInUser = user;
   setCloudSyncUserId(user.id);
+  // ① セッション確立（user.id 取得）の直後、クラウド取得より前に持ち主を記録する。
+  //    前回と別のユーザー（ゲスト領域を含む）ならここで学習データを完全リセットし、アカウント汚染を防ぐ。
+  bindStoresToUser(user.id);
   useCloudSyncStore.getState().setAuthenticated(true);
   applyDeveloperFromUser(user);
   if (!sameUser) attachRealtime(user);
@@ -100,6 +105,9 @@ function handleSignedOut(): void {
   lastHydratedUserId = null;
   pullInflight = null;
   setCloudSyncUserId(null);
+  // ログアウト時は、そのアカウントのデータを端末に残さない（次に使う人・別アカウントへの汚染防止）。
+  // 一度もログインしていないゲストの体験データは消さない。
+  resetLocalDataOnSignOut();
   detachRealtime();
   applyDeveloperFromUser(null);
   useUserStore.setState({ isGuestDemo: false, isDeveloper: false });
