@@ -5,13 +5,14 @@
 // ==========================================
 // 全ページの layout に常駐し、次を順に行う:
 // 1. LocalStorage から Zustand を復元
-// 2. ログイン中ならクラウドの学習データを即時上書き復元
-// 3. ストア変更を 1 秒デバウンスで user_app_data へ自動保存
+// 2. ログイン中ならクラウドの学習データを Pull して復元（完了後に isHydratedFromCloud = true）
+// 3. Pull 完了後に限り、ストア変更を 1 秒デバウンスで user_app_data へ自動保存
 
 import { useEffect } from 'react';
 
 import { useDailyQuestStore } from '@/lib/store/dailyQuestStore';
 import { useUserStore } from '@/lib/store/userStore';
+import { useCloudSyncStore } from '@/lib/store/cloudSyncStore';
 import { startAuthSync } from '@/lib/supabase/authSync';
 import { startCloudSyncAutoPush } from '@/lib/supabase/cloudSync';
 
@@ -31,6 +32,9 @@ export default function UserStoreHydrator() {
       useDailyQuestStore.getState().ensureToday();
 
       if (cancelled) return;
+      // 起動時は必ず「未 Pull」から始める。loadUserDataFromCloud が成功して
+      // isHydratedFromCloud が true になるまで、自動保存（Upsert）は cloudSync 側で 100% ブロックされる。
+      useCloudSyncStore.getState().setHydratedFromCloud(false);
       startCloudSyncAutoPush();
       startAuthSync();
     };

@@ -42,6 +42,16 @@ export function cleanLatexFormula(latex: string): string {
   return current;
 }
 
+/**
+ * 解説ステップ先頭の通し番号（`1. ` など）を取り除く。
+ * 表示側が `<ol>` で番号を振るため、残すと `1. 1.` と二重になる。
+ * `1.5 倍` のような小数は壊さない。
+ */
+export function stripStepNumber(step: string): string {
+  if (typeof step !== 'string') return '';
+  return step.replace(/^\s*\d+\.(?!\d)\s*/, '');
+}
+
 export function cleanGeneratedProblem(problem: GeneratedProblem): GeneratedProblem {
   return {
     ...problem,
@@ -58,7 +68,7 @@ export function cleanGeneratedProblem(problem: GeneratedProblem): GeneratedProbl
       cleanLatexFormula(problem.hints[2]),
     ],
     explanation: {
-      stepByStep: problem.explanation.stepByStep.map((step) => cleanLatexFormula(step)),
+      stepByStep: problem.explanation.stepByStep.map((step) => stripStepNumber(cleanLatexFormula(step))),
       keyFormula: cleanLatexFormula(problem.explanation.keyFormula),
       commonMistakes: cleanLatexFormula(problem.explanation.commonMistakes),
     },

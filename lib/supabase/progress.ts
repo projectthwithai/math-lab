@@ -375,6 +375,23 @@ function mergeDailyQuests(
   };
 }
 
+/**
+ * `user_app_data` のスネークケース列 <-> Zustand のキャメルケース変数 の 1 対 1 対応表。
+ * 読み書きは必ず下の `snapshotToAppDataRow` / `appDataRowToSnapshot` の 2 関数だけを通す。
+ *
+ *   user_id                <-> (auth.getUser() の user.id)
+ *   xp                     <-> totalXp（旧称 xp）
+ *   level                  <-> level（xp から再計算）
+ *   streak_days            <-> streakDays
+ *   energy                 <-> energy
+ *   mastered_pattern_ids   <-> masteredPatterns / clearedPatternIds
+ *   custom_files           <-> customFiles
+ *   pattern_notes          <-> patternNotes
+ *   solved_problems        <-> 解答・ミス履歴（スキーマ上の列名は solved_problems。`mistake_history` 列は存在しない）
+ *   daily_quests           <-> dailyQuests（useDailyQuestStore）
+ *
+ * 上記以外の列（discovered_patterns, pattern_variants, solution_notes など）も同様に明示マッピングする。
+ */
 export function snapshotToAppDataRow(userId: string, snapshot: UserProgressSnapshot): UserAppDataRow {
   const xpInfo = calculateLevelFromTotalXp(snapshot.totalXp);
   return {

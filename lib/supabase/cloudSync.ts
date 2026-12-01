@@ -3,6 +3,8 @@
 // ==========================================
 // Google ログイン中の学習データ正本は Supabase `user_app_data`。
 // load はクラウドでストアを完全上書きし、save は 1 秒デバウンスで upsert する。
+// Pull が完了して `isHydratedFromCloud` が true になるまで、save は一切実行しない（上書き消去の防止）。
+// ユーザー ID は必ず supabase.auth.getUser() で確定し、RLS（auth.uid() = user_id）を通す。
 
 import {
   USER_APP_DATA_TABLE,
@@ -53,7 +55,12 @@ export function getLastCloudPushedAt(): string | null {
 }
 
 export function setCloudSyncUserId(userId: string | null): void {
+  const changed = signedInUserId !== userId;
   signedInUserId = userId;
+  // サインアウト・別アカウントへの切替では、必ずロックを閉じて再度 Pull を完了させる。
+  if (changed) {
+    useCloudSyncStore.getState().setHydratedFromCloud(false);
+  }
   if (!userId && pushTimer) {
     clearTimeout(pushTimer);
     pushTimer = null;
@@ -281,10 +288,48 @@ function markCloudSynced(): void {
   }
 }
 
+function extractErrorCode(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === 'string' || typeof code === 'number') return String(code);
+  }
+  return 'n/a';
+}
+
+/** 同期失敗時は具体的な error.message と error.code を必ずコンソールへ出す */
+function logSyncError(context: string, error: unknown): void {
+  console.error(`[cloudSync] ${context}`, {
+    message: extractErrorMessage(error),
+    code: extractErrorCode(error),
+    error,
+  });
+}
+
 function notifyCloudSyncRetry(error: unknown, context: string): void {
-  console.error(`[cloudSync] ${context}`, extractErrorMessage(error), error);
+  logSyncError(context, error);
   useCloudSyncStore.getState().setSyncing();
   useAppToastStore.getState().showToast('クラウド同期を再試行しています', 'info');
+}
+
+type BrowserSupabase = NonNullable<ReturnType<typeof getSupabaseBrowserClient>>;
+
+/**
+ * 同期に使うユーザー ID は必ず `supabase.auth.getUser()` で確定する。
+ * RLS（auth.uid() = user_id）を確実に通すため、呼び出し側から渡された ID は信用せず、
+ * サーバー検証済みのセッションのユーザー ID を使う。
+ */
+async function resolveAuthUserId(supabase: BrowserSupabase, hintUserId?: string): Promise<string> {
+  const { data, error } = await supabase.auth.getUser();
+  if (error) throw error;
+  const authId = data.user?.id;
+  if (!authId) throw new Error('認証セッションがありません（auth.getUser() がユーザーを返しませんでした）');
+  if (hintUserId && hintUserId !== authId) {
+    console.warn('[cloudSync] 渡されたユーザー ID と auth.getUser() の ID が異なるため、後者を使用します', {
+      hintUserId,
+      authId,
+    });
+  }
+  return authId;
 }
 
 async function insertInitialUserRow(userId: string): Promise<void> {
@@ -322,11 +367,12 @@ async function insertInitialUserRow(userId: string): Promise<void> {
   lastPushedAt = updatedAt;
 }
 
-async function loadUserDataFromCloudOnce(userId: string): Promise<boolean> {
+async function loadUserDataFromCloudOnce(hintUserId: string): Promise<boolean> {
   const supabase = getSupabaseBrowserClient();
   if (!supabase) throw new Error('Supabase クライアントを初期化できません');
 
   useCloudSyncStore.getState().setSyncing();
+  const userId = await resolveAuthUserId(supabase, hintUserId);
 
   const { data, error } = await supabase
     .from(USER_APP_DATA_TABLE)
@@ -341,11 +387,15 @@ async function loadUserDataFromCloudOnce(userId: string): Promise<boolean> {
   if (data) {
     hydrateStoresFromSnapshot(appDataRowToSnapshot(data as UserAppDataRow), userId);
     lastPushedAt = (data as UserAppDataRow).updated_at ?? null;
+    // Pull → ストア反映が済んだ「後」にだけ自動保存のロックを解除する。
+    useCloudSyncStore.getState().setHydratedFromCloud(true);
     markCloudSynced();
     return true;
   }
 
+  // 本当に行が無い（初回ログイン）ことを確認できた場合に限り、初期レコードを INSERT する。
   await insertInitialUserRow(userId);
+  useCloudSyncStore.getState().setHydratedFromCloud(true);
   markCloudSynced();
   return true;
 }
@@ -357,7 +407,7 @@ async function loadUserDataFromCloudOnce(userId: string): Promise<boolean> {
 export async function loadUserDataFromCloud(userId: string): Promise<boolean> {
   if (!userId || !isSupabaseConfigured()) return false;
   if (!getSupabaseBrowserClient()) {
-    console.error('[cloudSync] クラウド読込に失敗しました', 'Supabase クライアントを初期化できません');
+    logSyncError('クラウド読込に失敗しました', new Error('Supabase クライアントを初期化できません'));
     useAppToastStore.getState().showToast('クラウド同期を再試行しています', 'info');
     return false;
   }
@@ -370,11 +420,8 @@ export async function loadUserDataFromCloud(userId: string): Promise<boolean> {
       await new Promise((resolve) => window.setTimeout(resolve, 700));
       return await loadUserDataFromCloudOnce(userId);
     } catch (retryError) {
-      console.error(
-        '[cloudSync] クラウド同期の再試行に失敗しました',
-        extractErrorMessage(retryError),
-        retryError
-      );
+      // 読込に失敗している間は isHydratedFromCloud が false のままなので、自動保存はブロックされ続ける。
+      logSyncError('クラウド同期の再試行に失敗しました', retryError);
       useCloudSyncStore.getState().setSyncing();
       return false;
     }
@@ -384,14 +431,36 @@ export async function loadUserDataFromCloud(userId: string): Promise<boolean> {
 /**
  * ストアの最新状態を `user_app_data` へ upsert する。
  */
-export async function saveUserDataToCloud(userId: string, state?: unknown): Promise<boolean> {
-  if (!userId || !isSupabaseConfigured()) return false;
+export async function saveUserDataToCloud(hintUserId: string, state?: unknown): Promise<boolean> {
+  if (!hintUserId || !isSupabaseConfigured()) return false;
+
+  // 【レースコンディション防止ロック】
+  // クラウドから Pull してストアへ反映し終えるまでは、どんな変更があっても Upsert を 100% ブロックする。
+  // （空の新規端末の初期状態が、クラウド上の既存データを上書き消去するのを防ぐ）
+  if (!useCloudSyncStore.getState().isHydratedFromCloud) {
+    console.warn('[cloudSync] クラウドからの読み込みが完了するまで保存をブロックしました');
+    return false;
+  }
+
   const supabase = getSupabaseBrowserClient();
   if (!supabase) {
-    console.error('[cloudSync] クラウド保存に失敗しました', 'Supabase クライアントを初期化できません');
+    logSyncError('クラウド保存に失敗しました', new Error('Supabase クライアントを初期化できません'));
     useAppToastStore.getState().showToast('クラウド同期を再試行しています', 'info');
     return false;
   }
+
+  useCloudSyncStore.getState().setSyncing();
+
+  let userId: string;
+  try {
+    userId = await resolveAuthUserId(supabase, hintUserId);
+  } catch (error) {
+    notifyCloudSyncRetry(error, 'auth.getUser() によるセッション取得に失敗しました');
+    return false;
+  }
+
+  // getUser() の待機中にロックが閉じられた（サインアウト・別ユーザー）場合は保存しない。
+  if (!useCloudSyncStore.getState().isHydratedFromCloud) return false;
 
   const snapshot = snapshotFromState(state);
   const updatedAt = new Date().toISOString();
@@ -400,7 +469,6 @@ export async function saveUserDataToCloud(userId: string, state?: unknown): Prom
     progressUpdatedAt: updatedAt,
   });
 
-  useCloudSyncStore.getState().setSyncing();
   try {
     const { error } = await supabase.from(USER_APP_DATA_TABLE).upsert(
       { ...row, user_id: userId, updated_at: updatedAt },
@@ -423,11 +491,7 @@ export async function saveUserDataToCloud(userId: string, state?: unknown): Prom
       markCloudSynced();
       return true;
     } catch (retryError) {
-      console.error(
-        '[cloudSync] クラウド保存の再試行に失敗しました',
-        extractErrorMessage(retryError),
-        retryError
-      );
+      logSyncError('クラウド保存の再試行に失敗しました', retryError);
       useCloudSyncStore.getState().setSyncing();
       return false;
     }
@@ -444,10 +508,13 @@ export function applyRemoteAppDataRow(row: UserAppDataRow, userId: string): void
 
 export function scheduleCloudSave(): void {
   if (applyingRemote || !signedInUserId || !isSupabaseConfigured()) return;
+  // Pull が完了するまで自動保存は予約もしない（isHydratedFromCloud === false のロック）。
+  if (!useCloudSyncStore.getState().isHydratedFromCloud) return;
   if (pushTimer) clearTimeout(pushTimer);
   pushTimer = setTimeout(() => {
     pushTimer = null;
     if (applyingRemote || !signedInUserId) return;
+    if (!useCloudSyncStore.getState().isHydratedFromCloud) return;
     void saveUserDataToCloud(signedInUserId, collectUserDataSnapshot());
   }, PUSH_DEBOUNCE_MS);
 }
@@ -458,7 +525,46 @@ export async function flushCloudSave(): Promise<void> {
     pushTimer = null;
   }
   if (applyingRemote || !signedInUserId) return;
+  if (!useCloudSyncStore.getState().isHydratedFromCloud) return;
   await saveUserDataToCloud(signedInUserId, collectUserDataSnapshot());
+}
+
+let manualSyncInflight: Promise<boolean> | null = null;
+
+/**
+ * 手動の強制同期。
+ * - すでに Pull 済み: 先に未保存の変更を Push してから、最新を Pull（他端末の更新を取り込む）。
+ * - まだ Pull 済みでない: まず Pull（成功するとロック解除）。ロック中の Push は行わない。
+ * 連打されても同時に 1 本だけ実行する。
+ */
+export function syncNowWithCloud(): Promise<boolean> {
+  if (manualSyncInflight) return manualSyncInflight;
+  manualSyncInflight = (async () => {
+    const userId = signedInUserId;
+    if (!userId || !isSupabaseConfigured()) return false;
+    if (pushTimer) {
+      clearTimeout(pushTimer);
+      pushTimer = null;
+    }
+    const toast = useAppToastStore.getState();
+    if (useCloudSyncStore.getState().isHydratedFromCloud) {
+      const pushed = await saveUserDataToCloud(userId, collectUserDataSnapshot());
+      if (!pushed) {
+        toast.showToast('クラウドへの保存に失敗しました。通信状況を確認してください', 'error');
+        return false;
+      }
+    }
+    const pulled = await loadUserDataFromCloud(userId);
+    if (!pulled) {
+      toast.showToast('クラウドからの取得に失敗しました。通信状況を確認してください', 'error');
+      return false;
+    }
+    toast.showToast('クラウドと同期しました', 'success');
+    return true;
+  })().finally(() => {
+    manualSyncInflight = null;
+  });
+  return manualSyncInflight;
 }
 
 /** ログイン中のストア更新を 1 秒デバウンスでクラウドへ送る。 */

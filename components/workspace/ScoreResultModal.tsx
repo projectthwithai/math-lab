@@ -28,6 +28,7 @@ import { saveCustomSolutionNote } from '@/lib/storage/customSolutionNotesStore';
 import { getSolvedProblemRecordById, updateSolvedProblemMistake } from '@/lib/storage/solvedProblemsStore';
 import { displayMistakeNote, MISTAKE_TAG_BY_ID, MISTAKE_TAGS } from '@/lib/engine/mistakeTags';
 import { useUserStore } from '@/lib/store/userStore';
+import { stripStepNumber } from '@/lib/utils/mathFormatter';
 import { formatCorrectAnswerForDisplay, ensureProblemHasCorrectAnswer } from '@/lib/engine/correctAnswer';
 import { useAuthSession } from '@/lib/auth/useAuthSession';
 import { signInWithGoogleOAuth } from '@/lib/supabase/client';
@@ -408,7 +409,7 @@ export default function ScoreResultModal({
           <ol className="mb-4 list-decimal space-y-2.5 pl-6 text-[15px] leading-relaxed text-slate-800 dark:text-slate-200">
             {scoredProblem.explanation.stepByStep.map((step, index) => (
               <li key={index} className="marker:font-bold marker:text-cyan-400">
-                <KaTeXText text={step} />
+                <KaTeXText text={stripStepNumber(step)} />
               </li>
             ))}
           </ol>

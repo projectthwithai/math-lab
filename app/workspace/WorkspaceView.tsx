@@ -733,7 +733,10 @@ export default function WorkspaceView({
         </div>
 
         <div className="min-h-[340px] flex-1">
-          {activeTab === 'memo' && <ScratchpadCanvas problem={problem} />}
+          {/* 手書きCanvasは常にマウントしたまま表示/非表示だけ切り替え、他タブ中も描画を保持する */}
+          <div className={activeTab === 'memo' ? 'block h-full' : 'hidden'}>
+            <ScratchpadCanvas problem={problem} />
+          </div>
 
           {activeTab === 'input' && (
             <div className="flex flex-col gap-3">

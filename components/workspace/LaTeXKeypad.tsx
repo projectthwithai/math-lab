@@ -6,7 +6,8 @@
 // LaTeX コードは画面に出さず、分数線・指数などの見た目と点滅カーソルで入力する。
 
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import { Delete, Eraser } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { Delete, Eraser, Minus, Plus } from 'lucide-react';
 
 import {
   OPERATOR_KEYS,
@@ -43,11 +44,62 @@ const STRUCTURE_KEYS: Array<{ kind: StructureKind; label: string; hint: string }
   { kind: 'presup', label: 'ⁿ□', hint: '左上・質量数' },
 ];
 
-const LETTER_KEYS = ['x', 'y', 'n', 'a'] as const;
+type SymbolKey = { latex: string; glyph: string };
+
+/** 標準表示の記号。使用頻度の高い文字のみ（虚数単位 i を標準搭載） */
+const COMMON_SYMBOL_KEYS: SymbolKey[] = [
+  { latex: 'x', glyph: 'x' },
+  { latex: 'y', glyph: 'y' },
+  { latex: 'n', glyph: 'n' },
+  { latex: 'a', glyph: 'a' },
+  { latex: 'i', glyph: 'i' },
+  { latex: '\\pi', glyph: 'π' },
+  { latex: '\\theta', glyph: 'θ' },
+];
+
+/** 折りたたみ内の「その他の文字・記号」 */
+const EXTRA_SYMBOL_GROUPS: Array<{ title: string; keys: SymbolKey[] }> = [
+  {
+    title: '追加英字',
+    keys: ['b', 'c', 'k', 'm', 'p', 'q', 'r', 't', 'z', 'e'].map((letter) => ({
+      latex: letter,
+      glyph: letter,
+    })),
+  },
+  {
+    title: 'ギリシャ文字',
+    keys: [
+      { latex: '\\alpha', glyph: 'α' },
+      { latex: '\\beta', glyph: 'β' },
+      { latex: '\\gamma', glyph: 'γ' },
+      { latex: '\\Delta', glyph: 'Δ' },
+      { latex: '\\mu', glyph: 'μ' },
+      { latex: '\\omega', glyph: 'ω' },
+      { latex: '\\lambda', glyph: 'λ' },
+      { latex: '\\sigma', glyph: 'σ' },
+    ],
+  },
+  {
+    title: '数学・物理記号',
+    keys: [
+      { latex: '\\infty', glyph: '∞' },
+      { latex: '\\leqq', glyph: '≦' },
+      { latex: '\\geqq', glyph: '≧' },
+      { latex: '\\neq', glyph: '≠' },
+      { latex: '\\angle', glyph: '∠' },
+      { latex: '\\triangle', glyph: '△' },
+      { latex: '\\perp', glyph: '⊥' },
+      { latex: '\\parallel', glyph: '∥' },
+      { latex: '\\to', glyph: '→' },
+      { latex: '^\\circ', glyph: '°' },
+    ],
+  },
+];
 
 export default function LaTeXKeypad({ value, onChange, disabled = false }: LaTeXKeypadProps) {
   const [state, setState] = useState<VisualMathState>(() => parseLatex(value));
   const screenRef = useRef<HTMLDivElement>(null);
+  const [isExtraOpen, setIsExtraOpen] = useState(false);
 
   useEffect(() => {
     if (serializeLatex(state) === value) return;
@@ -211,20 +263,63 @@ export default function LaTeXKeypad({ value, onChange, disabled = false }: LaTeX
       </section>
 
       <section>
-        <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wide text-slate-500">記号</p>
-        <div className="grid grid-cols-6 gap-2">
-          {LETTER_KEYS.map((symbol) => (
-            <KeyButton key={symbol} disabled={disabled} onClick={() => insert(symbol, symbol)}>
-              {symbol}
+        <div className="mb-1.5 flex items-center justify-between gap-2">
+          <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500">記号</p>
+          <button
+            type="button"
+            aria-expanded={isExtraOpen}
+            aria-controls="keypad-extra-symbols"
+            onClick={() => setIsExtraOpen((open) => !open)}
+            className="inline-flex items-center gap-1 rounded-full border border-slate-300 px-2.5 py-0.5 text-[10px] font-medium tracking-tight text-slate-500 transition-colors hover:border-cyan-400/50 hover:text-cyan-600 dark:border-zinc-700 dark:text-slate-400 dark:hover:text-cyan-300"
+          >
+            {isExtraOpen ? <Minus className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+            その他の文字・記号
+          </button>
+        </div>
+        <div className="grid grid-cols-7 gap-2">
+          {COMMON_SYMBOL_KEYS.map((symbol) => (
+            <KeyButton
+              key={symbol.latex}
+              disabled={disabled}
+              onClick={() => insert(symbol.latex, symbol.glyph)}
+            >
+              {symbol.glyph}
             </KeyButton>
           ))}
-          <KeyButton disabled={disabled} onClick={() => insert('\\pi', 'π')}>
-            π
-          </KeyButton>
-          <KeyButton disabled={disabled} onClick={() => insert('\\theta', 'θ')}>
-            θ
-          </KeyButton>
         </div>
+
+        <AnimatePresence initial={false}>
+          {isExtraOpen && (
+            <motion.div
+              id="keypad-extra-symbols"
+              key="extra-symbols"
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className="overflow-hidden"
+            >
+              <div className="mt-2 flex flex-col gap-2.5 rounded-xl border border-slate-200 p-2.5 dark:border-zinc-800">
+                {EXTRA_SYMBOL_GROUPS.map((group) => (
+                  <div key={group.title}>
+                    <p className="mb-1 text-[10px] font-semibold text-slate-500">{group.title}</p>
+                    <div className="grid grid-cols-5 gap-2 sm:grid-cols-6">
+                      {group.keys.map((symbol) => (
+                        <KeyButton
+                          key={symbol.latex}
+                          disabled={disabled}
+                          onClick={() => insert(symbol.latex, symbol.glyph)}
+                        >
+                          {symbol.glyph}
+                        </KeyButton>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       </section>
     </div>
   );

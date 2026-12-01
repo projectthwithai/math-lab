@@ -20,6 +20,7 @@ import HandwritingReshootAlert from '@/components/workspace/HandwritingReshootAl
 
 const PEN_COLORS = ['#22d3ee', '#f472b6', '#facc15', '#f8fafc'];
 const CANVAS_BG = '#0b1120';
+const CANVAS_HEIGHT = 320;
 
 interface ScratchpadCanvasProps {
   problem?: GeneratedProblem | null;
@@ -65,9 +66,12 @@ export default function ScratchpadCanvas({
   const isDrawingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
   const snapshotRef = useRef(snapshot);
-  snapshotRef.current = snapshot;
   const onSnapshotChangeRef = useRef(onSnapshotChange);
-  onSnapshotChangeRef.current = onSnapshotChange;
+  // 最新の props を ref へ同期（描画中ではなく effect 内で更新する。下の Canvas 初期化 effect より前に宣言）
+  useEffect(() => {
+    snapshotRef.current = snapshot;
+    onSnapshotChangeRef.current = onSnapshotChange;
+  });
 
   const [color, setColor] = useState(PEN_COLORS[0]);
   const [isEraser, setIsEraser] = useState(false);
@@ -87,44 +91,65 @@ export default function ScratchpadCanvas({
     exportSnapshot: () => canvasRef.current?.toDataURL('image/png') ?? null,
   }));
 
+  // タブ切り替えで `display: none` になっても Canvas を破棄せず、描画内容を保持する。
+  // 非表示中は親の幅が 0 になるため、そのときはサイズ変更も再描画もしない（ビットマップを触らない）。
+  // 再表示されて幅が取れた時点で初めて寸法を合わせ、幅が同じなら内容はそのまま残る。
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    const parent = canvas.parentElement;
+    let initialized = false;
 
     const paintBackground = (ctx: CanvasRenderingContext2D) => {
       ctx.fillStyle = CANVAS_BG;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     };
 
-    const applySize = () => {
+    const fitCanvas = () => {
+      const width = Math.floor(parent?.getBoundingClientRect().width ?? 0);
+      if (width < 2) return; // 非表示中
+      if (initialized && canvas.width === width && canvas.height === CANVAS_HEIGHT) return;
+
+      // 幅が変わったときは、同期コピーで描画内容を引き継ぐ（伸縮させない）。
+      let previous: HTMLCanvasElement | null = null;
+      if (initialized && canvas.width > 1) {
+        previous = document.createElement('canvas');
+        previous.width = canvas.width;
+        previous.height = canvas.height;
+        previous.getContext('2d')?.drawImage(canvas, 0, 0);
+      }
+
+      canvas.width = width;
+      canvas.height = CANVAS_HEIGHT;
       const ctx = canvas.getContext('2d');
-      if (!ctx) return null;
-      const rect = canvas.parentElement?.getBoundingClientRect();
-      canvas.width = rect ? Math.max(1, Math.floor(rect.width)) : Math.max(1, canvas.width);
-      canvas.height = 320;
+      if (!ctx) return;
       paintBackground(ctx);
-      return ctx;
+
+      if (previous) {
+        ctx.drawImage(previous, 0, 0);
+      } else if (snapshotRef.current) {
+        const img = new Image();
+        img.onload = () => {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        };
+        img.src = snapshotRef.current;
+      }
+      initialized = true;
     };
 
-    const restoreFrom = (src: string | null | undefined) => {
-      const ctx = applySize();
-      if (!ctx || !src) return;
-      const img = new Image();
-      img.onload = () => {
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      };
-      img.src = src;
+    // 問題が切り替わったときだけ白紙（または保存済みスナップショット）から始める。
+    fitCanvas();
+
+    let observer: ResizeObserver | null = null;
+    if (parent && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(fitCanvas);
+      observer.observe(parent);
+    }
+    window.addEventListener('resize', fitCanvas);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', fitCanvas);
     };
-
-    restoreFrom(snapshotRef.current);
-
-    const resizeCanvas = () => {
-      const current = canvas.toDataURL('image/png');
-      restoreFrom(current);
-    };
-
-    window.addEventListener('resize', resizeCanvas);
-    return () => window.removeEventListener('resize', resizeCanvas);
   }, [problem?.id]);
 
   const getPoint = (event: React.PointerEvent<HTMLCanvasElement>) => {

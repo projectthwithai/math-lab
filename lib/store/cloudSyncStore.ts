@@ -1,7 +1,8 @@
 // ==========================================
 // Apex Suite: Math Lab - Cloud sync status
 // ==========================================
-// ヘッダーの接続インジケーター用。学習データ自体は持たない。
+// ヘッダーの接続インジケーターと、読み込み完了前の自動保存ブロック用。
+// 学習データ自体は持たない。
 
 import { create } from 'zustand';
 
@@ -12,7 +13,14 @@ interface CloudSyncState {
   lastSyncedAt: string | null;
   errorMessage: string | null;
   isAuthenticated: boolean;
+  /**
+   * クラウドから最新データを Pull してストアへ反映し終えたか（初期値 false）。
+   * false の間は saveUserDataToCloud（Upsert）を一切実行しない。
+   * 空の新規端末がクラウド上の既存データを上書き消去するのを防ぐロック。
+   */
+  isHydratedFromCloud: boolean;
   setAuthenticated: (value: boolean) => void;
+  setHydratedFromCloud: (value: boolean) => void;
   setLocal: () => void;
   setSyncing: () => void;
   setSynced: () => void;
@@ -24,13 +32,17 @@ export const useCloudSyncStore = create<CloudSyncState>((set) => ({
   lastSyncedAt: null,
   errorMessage: null,
   isAuthenticated: false,
+  isHydratedFromCloud: false,
   setAuthenticated: (value) =>
     set((state) => ({
       isAuthenticated: value,
       status: value ? state.status : 'local',
       errorMessage: value ? state.errorMessage : null,
+      isHydratedFromCloud: value ? state.isHydratedFromCloud : false,
     })),
-  setLocal: () => set({ status: 'local', isAuthenticated: false, errorMessage: null }),
+  setHydratedFromCloud: (value) => set({ isHydratedFromCloud: value }),
+  setLocal: () =>
+    set({ status: 'local', isAuthenticated: false, errorMessage: null, isHydratedFromCloud: false }),
   setSyncing: () => set({ status: 'syncing', errorMessage: null }),
   setSynced: () =>
     set({
@@ -40,3 +52,7 @@ export const useCloudSyncStore = create<CloudSyncState>((set) => ({
     }),
   setError: (message) => set({ status: 'error', errorMessage: message }),
 }));
+
+export function isCloudHydrated(): boolean {
+  return useCloudSyncStore.getState().isHydratedFromCloud;
+}

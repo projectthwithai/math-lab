@@ -17,6 +17,14 @@ export const LATEX_EXPLANATION_RULES =
   'stepByStep は途中式を省略せず、各行が独立して読める美しい導出にする。' +
   'keyFormula は1行の中核公式を LaTeX で書く。逆算思考（ゴール→使う公式→不足条件）が読み取れること。';
 
+export const TEMPLATE_PLACEHOLDER_RULES =
+  '【テンプレート置換の厳守事項】templateText のプレースホルダーは {{varName}} 形式で、' +
+  '値は数値または文字列のみ。{{a}}{{b}} のように変数を並べて文字列連結（2と2が22になる等）させてはならない。' +
+  '係数や定数項は必ず calcLogicJS 内で sum = a + b, prod = a * b のように計算済みの派生変数を作り、' +
+  'return の vars に含めて、templateText は x^2 + {{sum}}x + {{prod}} のように参照すること。' +
+  'vars に { min, max, step } などのオブジェクトを入れてはならない（純粋な数値・文字列のみ）。' +
+  'explanationSteps の各要素に「1. 」などの通し番号を付けない（表示側で番号を振る）。';
+
 export const SUBJECT_RUBRIC =
   '【科目・分野ごとの難易度ルーブリック（厳守）】' +
   '■数学（数I・A・II・B・C・III）:' +
@@ -107,6 +115,7 @@ export function buildExamVariantSystemPrompt(patternName: string, strategyText: 
     SUBJECT_RUBRIC +
     JUNIOR_HIGH_BAN +
     LATEX_EXPLANATION_RULES +
+    TEMPLATE_PLACEHOLDER_RULES +
     VISUAL_TYPE_PROMPT_RULES +
     '会話文・日常記録への着せ替えは禁止。テーマそのものを変えること。' +
     '出力は必ずJSON形式のみとし、余計な説明文を含めないでください。' +
@@ -147,6 +156,7 @@ export function buildProblemSystemPrompt(options: {
     SUBJECT_RUBRIC +
     JUNIOR_HIGH_BAN +
     LATEX_EXPLANATION_RULES +
+    TEMPLATE_PLACEHOLDER_RULES +
     '出力は必ずJSON形式のみとし、余計な説明文を含めないでください。' +
     '再利用可能なテンプレート（変数の範囲・計算ロジックJS・テンプレート文）を生成してください。' +
     'calcLogicJSはJavaScriptの関数本体の文字列で、引数varsを受け取り、' +
