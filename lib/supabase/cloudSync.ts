@@ -42,6 +42,7 @@ import {
   normalizeSubscriptionStatus,
   normalizeTrialStartedAt,
 } from '@/lib/engine/subscription';
+import { syncSubscriptionFromPortal } from '@/lib/engine/subscriptionCheck';
 import { useAppToastStore } from '@/lib/store/appToastStore';
 import { useUserStore } from '@/lib/store/userStore';
 
@@ -506,6 +507,12 @@ async function loadUserDataFromCloudOnce(hintUserId: string): Promise<boolean> {
     // Pull → ストア反映が済んだ「後」にだけ自動保存のロックを解除する。
     useCloudSyncStore.getState().setHydratedFromCloud(true);
     markCloudSynced();
+    // 同期タイミングでも中央決済APIへ非同期照会（失敗しても学習同期は成功扱い）
+    const email = useCloudSyncStore.getState().accountEmail;
+    void syncSubscriptionFromPortal({
+      email,
+      isDeveloper: useUserStore.getState().isDeveloper,
+    });
     return true;
   }
 
@@ -514,6 +521,11 @@ async function loadUserDataFromCloudOnce(hintUserId: string): Promise<boolean> {
   await insertInitialUserRow(userId);
   useCloudSyncStore.getState().setHydratedFromCloud(true);
   markCloudSynced();
+  const email = useCloudSyncStore.getState().accountEmail;
+  void syncSubscriptionFromPortal({
+    email,
+    isDeveloper: useUserStore.getState().isDeveloper,
+  });
   return true;
 }
 

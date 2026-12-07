@@ -19,8 +19,10 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const TRIAL_DAILY_ENERGY = 150;
 /** 有料会員の 1 日あたり Energy */
 export const PAID_DAILY_ENERGY = 300;
-/** 月額プラン（円） */
+/** Math Lab 単体の月額（円） */
 export const MONTHLY_PRICE_YEN = 2980;
+/** StudyRoute AI + Math Lab セットの月額（円） */
+export const SET_PRICE_YEN = 3980;
 
 export const DEVICE_TRIAL_USED_MESSAGE = 'この端末の無料トライアル期間はすでに使用されています';
 

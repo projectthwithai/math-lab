@@ -3,6 +3,8 @@
 // ==========================================
 // Apex Suite: Math Lab - Global Navbar
 // ==========================================
+// アカウントメニュー（AuthButton）内に、有料会員向けの
+// 「サブスクリプションの解約・カード変更」（apex-portal Customer Portal）を配置。
 
 import { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';

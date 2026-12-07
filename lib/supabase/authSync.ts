@@ -21,6 +21,7 @@ import { useUserStore } from '@/lib/store/userStore';
 import { useCloudSyncStore } from '@/lib/store/cloudSyncStore';
 import { activateLocalDeveloperFallback, syncDeveloperSession } from '@/lib/auth/developerAccess';
 import { claimDeviceTrial, isDeviceTrialUsedByOtherAccount } from '@/lib/engine/deviceLock';
+import { syncSubscriptionFromPortal } from '@/lib/engine/subscriptionCheck';
 
 const RESYNC_ON_VISIBLE_MS = 8_000;
 
@@ -107,6 +108,22 @@ function applyTrialAndDeviceLock(user: User): void {
   useUserStore.getState().refreshSubscriptionStatus();
 }
 
+/** apex-portal 課金照会 → 端末トライアル判定の順で適用する */
+async function syncBillingThenApplyLocks(user: User): Promise<void> {
+  if (signedInUser?.id !== user.id) return;
+  try {
+    await syncSubscriptionFromPortal({
+      email: user.email,
+      isDeveloper: useUserStore.getState().isDeveloper,
+      force: true,
+    });
+  } catch (error) {
+    console.warn('[authSync] apex-portal 課金照会をスキップしました', error);
+  }
+  if (signedInUser?.id !== user.id) return;
+  applyTrialAndDeviceLock(user);
+}
+
 async function hydrateFromCloud(user: User): Promise<void> {
   lastPullAt = Date.now();
   await loadUserDataFromCloud(user.id);
@@ -132,8 +149,8 @@ async function handleSignedIn(user: User): Promise<void> {
   try {
     await pullInflight;
   } finally {
-    // Pull が失敗（オフライン等）しても、端末ロックと期限判定はローカル状態で実施する
-    applyTrialAndDeviceLock(user);
+    // Pull 後（失敗時も含む）に中央決済APIへ照会し、続けて端末ロック判定を行う
+    await syncBillingThenApplyLocks(user);
   }
 }
 
@@ -204,8 +221,10 @@ export function startAuthSync(): void {
   visibilityHandler = () => {
     if (document.visibilityState !== 'visible' || !signedInUser) return;
     if (Date.now() - lastPullAt < RESYNC_ON_VISIBLE_MS) return;
+    const user = signedInUser;
     void flushCloudSave()
-      .then(() => loadUserDataFromCloud(signedInUser!.id))
+      .then(() => loadUserDataFromCloud(user!.id))
+      .then(() => syncBillingThenApplyLocks(user!))
       .catch((error) => {
         console.warn('[authSync] 再同期をスキップしました', error);
       });

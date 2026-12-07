@@ -1,18 +1,29 @@
 'use client';
 
 // ==========================================
-// Apex Suite: Math Lab - Google Auth Button
+// Apex Suite: Math Lab - Google Auth Button / Account menu
 // ==========================================
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Flame, LogOut, UserRound, X } from 'lucide-react';
+import {
+  CreditCard,
+  Flame,
+  Loader2,
+  LogOut,
+  Settings2,
+  UserRound,
+  X,
+} from 'lucide-react';
 
 import { signInWithGoogleOAuth } from '@/lib/supabase/client';
 import { isSupabaseNetworkError, SUPABASE_BOOTING_HINT } from '@/lib/supabase/config';
 import { activateLocalDeveloperFallback } from '@/lib/auth/developerAccess';
 import { useAuthSession } from '@/lib/auth/useAuthSession';
 import { signOut } from '@/lib/supabase/authSync';
+import { openApexCustomerPortal } from '@/lib/engine/subscriptionCheck';
+import { useUserStore } from '@/lib/store/userStore';
+import { useCloudSyncStore } from '@/lib/store/cloudSyncStore';
 
 interface AuthButtonProps {
   onNotice?: (message: string) => void;
@@ -21,7 +32,12 @@ interface AuthButtonProps {
 
 export default function AuthButton({ onNotice, onLogout }: AuthButtonProps) {
   const [busy, setBusy] = useState(false);
+  const [portalBusy, setPortalBusy] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const subscriptionStatus = useUserStore((s) => s.subscriptionStatus);
+  const accountEmail = useCloudSyncStore((s) => s.accountEmail);
   const { user } = useAuthSession({
     onNetworkHint: (message) => {
       if (onNotice) {
@@ -37,6 +53,24 @@ export default function AuthButton({ onNotice, onLogout }: AuthButtonProps) {
     const timer = window.setTimeout(() => setToast(null), 5200);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointer = (event: MouseEvent) => {
+      if (!menuRef.current?.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
 
   const showNotice = (message: string) => {
     if (onNotice) {
@@ -66,6 +100,7 @@ export default function AuthButton({ onNotice, onLogout }: AuthButtonProps) {
 
   const handleLogout = async () => {
     setBusy(true);
+    setMenuOpen(false);
     try {
       if (onLogout) {
         await onLogout();
@@ -76,6 +111,23 @@ export default function AuthButton({ onNotice, onLogout }: AuthButtonProps) {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleOpenPortal = async () => {
+    const email = (accountEmail || user?.email || '').trim();
+    if (!email) {
+      showNotice('アカウントのメールアドレスを取得できませんでした。');
+      return;
+    }
+    setPortalBusy(true);
+    const result = await openApexCustomerPortal(email);
+    if (result.ok) {
+      window.open(result.url, '_blank', 'noopener,noreferrer');
+      setMenuOpen(false);
+    } else {
+      showNotice(result.message);
+    }
+    setPortalBusy(false);
   };
 
   const toastNode = (
@@ -110,14 +162,20 @@ export default function AuthButton({ onNotice, onLogout }: AuthButtonProps) {
       (typeof user.user_metadata?.name === 'string' && user.user_metadata.name) ||
       user.email ||
       'アカウント';
-    const avatar = typeof user.user_metadata?.avatar_url === 'string' ? user.user_metadata.avatar_url : null;
+    const avatar =
+      typeof user.user_metadata?.avatar_url === 'string' ? user.user_metadata.avatar_url : null;
+    const showSubscriptionManage = subscriptionStatus === 'active';
 
     return (
       <>
-        <div className="flex items-center gap-1.5">
-          <span
-            className="flex max-w-[9.5rem] items-center gap-1.5 rounded-full border border-cyan-400/40 bg-cyan-400/10 px-2 py-1 text-[11px] font-semibold text-cyan-800 dark:text-cyan-200 sm:max-w-[14rem] sm:text-xs"
+        <div className="relative" ref={menuRef}>
+          <button
+            type="button"
+            onClick={() => setMenuOpen((v) => !v)}
+            className="flex max-w-[9.5rem] items-center gap-1.5 rounded-full border border-cyan-400/40 bg-cyan-400/10 px-2 py-1 text-[11px] font-semibold text-cyan-800 transition hover:border-cyan-400/70 dark:text-cyan-200 sm:max-w-[14rem] sm:text-xs"
             title={name}
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
           >
             {avatar ? (
               // eslint-disable-next-line @next/next/no-img-element
@@ -126,18 +184,60 @@ export default function AuthButton({ onNotice, onLogout }: AuthButtonProps) {
               <UserRound className="h-3.5 w-3.5" />
             )}
             <span className="hidden truncate sm:inline">{name}</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              void handleLogout();
-            }}
-            disabled={busy}
-            className="flex items-center gap-1 rounded-full border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:border-cyan-400/60 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 sm:text-xs"
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">ログアウト</span>
+            <Settings2 className="h-3.5 w-3.5 opacity-70" />
           </button>
+
+          <AnimatePresence>
+            {menuOpen ? (
+              <motion.div
+                role="menu"
+                initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: -4, scale: 0.98 }}
+                transition={{ duration: 0.15 }}
+                className="absolute right-0 z-50 mt-2 w-64 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xl dark:border-zinc-800 dark:bg-[#0b0d14]"
+              >
+                <div className="border-b border-slate-100 px-3 py-2.5 dark:border-zinc-800">
+                  <p className="truncate text-xs font-semibold text-slate-800 dark:text-zinc-100">
+                    {name}
+                  </p>
+                  {user.email ? (
+                    <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-zinc-500">
+                      {user.email}
+                    </p>
+                  ) : null}
+                </div>
+
+                {showSubscriptionManage ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => void handleOpenPortal()}
+                    disabled={portalBusy}
+                    className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-xs font-medium text-slate-700 transition hover:bg-cyan-50 dark:text-zinc-200 dark:hover:bg-cyan-400/10"
+                  >
+                    {portalBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-500" />
+                    ) : (
+                      <CreditCard className="h-3.5 w-3.5 text-cyan-500" />
+                    )}
+                    サブスクリプション管理（解約・カード変更）
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleLogout()}
+                  disabled={busy}
+                  className="flex w-full items-center gap-2 border-t border-slate-100 px-3 py-2.5 text-left text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:border-zinc-800 dark:text-rose-300 dark:hover:bg-rose-500/10"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  ログアウト
+                </button>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
         </div>
         {toastNode}
       </>

@@ -3,9 +3,7 @@
 // ==========================================
 // Apex Suite: Math Lab - Trial expired paywall
 // ==========================================
-// 7 日間の無料トライアル終了後（または同一端末でのトライアル使用済み）に全画面で表示するロック画面。
-// 努力の記録（XP・解法ノート・問題ファイル）を見せて、月額プランへの移行を促す。
-// 絵文字は使わず lucide-react のアイコンのみ。
+// apex-portal 中央決済と連携。絵文字は使わず lucide-react のみ。
 
 import { useState } from 'react';
 import { motion } from 'framer-motion';
@@ -14,6 +12,7 @@ import {
   Copy,
   CreditCard,
   FolderOpen,
+  Layers,
   Loader2,
   Lock,
   LogOut,
@@ -29,11 +28,12 @@ import {
   buildLineShareUrl,
   buildParentShareText,
   copyToClipboard,
+  MONTHLY_PRICE_YEN,
   requestCheckoutUrl,
+  SET_PRICE_YEN,
 } from '@/lib/billing/checkout';
 import {
   DEVICE_TRIAL_USED_MESSAGE,
-  MONTHLY_PRICE_YEN,
   PAID_DAILY_ENERGY,
   type AccessLockReason,
 } from '@/lib/engine/subscription';
@@ -45,61 +45,75 @@ interface TrialExpiredPaywallProps {
   reason: AccessLockReason;
 }
 
+type Busy = 'checkout-math' | 'checkout-set' | 'share' | 'line' | 'copy' | null;
 type Notice = { tone: 'ok' | 'info' | 'error'; text: string } | null;
 
 export default function TrialExpiredPaywall({ reason }: TrialExpiredPaywallProps) {
   const totalXp = useUserStore((s) => s.totalXp);
   const patternNotes = useUserStore((s) => s.patternNotes);
   const customFileCount = useUserStore((s) => s.customFiles.length);
-  // ペイウォールはクライアントでストア復元後にだけ描画されるため、ここで localStorage を読んでよい
   const [localNoteCount] = useState(() => Object.keys(getAllCustomSolutionNotes()).length);
   const noteCount = Math.max(localNoteCount, Object.keys(patternNotes).length);
 
-  const [busy, setBusy] = useState<'checkout' | 'share' | 'line' | 'copy' | null>(null);
+  const [busy, setBusy] = useState<Busy>(null);
   const [notice, setNotice] = useState<Notice>(null);
 
   const priceLabel = MONTHLY_PRICE_YEN.toLocaleString('ja-JP');
+  const setPriceLabel = SET_PRICE_YEN.toLocaleString('ja-JP');
 
-  const handleCheckout = async () => {
-    setBusy('checkout');
+  const handleCheckout = async (plan: 'math_lab' | 'set') => {
+    setBusy(plan === 'set' ? 'checkout-set' : 'checkout-math');
     setNotice(null);
-    const result = await requestCheckoutUrl();
+    const result = await requestCheckoutUrl(plan);
     if (result.ok) {
       window.location.assign(result.url);
       return;
     }
-    setNotice({ tone: result.reason === 'not_configured' ? 'info' : 'error', text: result.message });
+    setNotice({
+      tone: result.reason === 'unauthorized' ? 'info' : 'error',
+      text: result.message,
+    });
     setBusy(null);
   };
 
-  /** 保護者へ送る文面を作る。決済 URL を発行できない場合はアプリの URL で代用し、その旨を伝える */
-  const prepareShare = async () => {
-    const result = await requestCheckoutUrl();
-    const url = result.ok ? result.url : window.location.origin;
-    return {
-      text: buildParentShareText(url),
-      fallbackNote: result.ok ? null : `${result.message}（決済ページの代わりにアプリのURLを共有します）`,
-    };
+  const prepareShare = async (): Promise<
+    { ok: true; text: string } | { ok: false; message: string }
+  > => {
+    const result = await requestCheckoutUrl('math_lab');
+    if (!result.ok) return { ok: false, message: result.message };
+    return { ok: true, text: buildParentShareText(result.url) };
   };
 
   const handleShare = async () => {
     setBusy('share');
     setNotice(null);
-    const { text, fallbackNote } = await prepareShare();
+    const prepared = await prepareShare();
+    if (!prepared.ok) {
+      setNotice({ tone: 'error', text: prepared.message });
+      setBusy(null);
+      return;
+    }
     try {
       if (typeof navigator.share === 'function') {
-        await navigator.share({ title: 'Math Lab 月額プランのご案内', text });
+        await navigator.share({ title: 'Math Lab 月額プランのご案内', text: prepared.text });
         setNotice({ tone: 'ok', text: '保護者へ共有しました。' });
-      } else if (await copyToClipboard(text)) {
-        setNotice({ tone: 'ok', text: '決済リンクと説明文をコピーしました。保護者へ貼り付けて送ってください。' });
+      } else if (await copyToClipboard(prepared.text)) {
+        setNotice({
+          tone: 'ok',
+          text: '決済リンクと説明文をコピーしました。保護者へ貼り付けて送ってください。',
+        });
       } else {
-        setNotice({ tone: 'error', text: 'コピーに失敗しました。下の「LINEで送る」をお試しください。' });
+        setNotice({
+          tone: 'error',
+          text: 'コピーに失敗しました。下の「LINEで送る」をお試しください。',
+        });
       }
-      if (fallbackNote) setNotice({ tone: 'info', text: fallbackNote });
     } catch (error) {
-      // ユーザーが共有シートを閉じた場合は何も表示しない
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        setNotice({ tone: 'error', text: '共有に失敗しました。コピーしてお送りください。' });
+        setNotice({
+          tone: 'error',
+          text: '共有に失敗しました。コピーしてお送りください。',
+        });
       }
     }
     setBusy(null);
@@ -108,23 +122,30 @@ export default function TrialExpiredPaywall({ reason }: TrialExpiredPaywallProps
   const handleLine = async () => {
     setBusy('line');
     setNotice(null);
-    const { text, fallbackNote } = await prepareShare();
-    window.open(buildLineShareUrl(text), '_blank', 'noopener,noreferrer');
-    if (fallbackNote) setNotice({ tone: 'info', text: fallbackNote });
+    const prepared = await prepareShare();
+    if (!prepared.ok) {
+      setNotice({ tone: 'error', text: prepared.message });
+      setBusy(null);
+      return;
+    }
+    window.open(buildLineShareUrl(prepared.text), '_blank', 'noopener,noreferrer');
     setBusy(null);
   };
 
   const handleCopy = async () => {
     setBusy('copy');
     setNotice(null);
-    const { text, fallbackNote } = await prepareShare();
-    const ok = await copyToClipboard(text);
+    const prepared = await prepareShare();
+    if (!prepared.ok) {
+      setNotice({ tone: 'error', text: prepared.message });
+      setBusy(null);
+      return;
+    }
+    const ok = await copyToClipboard(prepared.text);
     setNotice(
-      fallbackNote
-        ? { tone: 'info', text: fallbackNote }
-        : ok
-          ? { tone: 'ok', text: '決済リンクと説明文をコピーしました。' }
-          : { tone: 'error', text: 'コピーに失敗しました。' }
+      ok
+        ? { tone: 'ok', text: '決済リンクと説明文をコピーしました。' }
+        : { tone: 'error', text: 'コピーに失敗しました。' }
     );
     setBusy(null);
   };
@@ -165,7 +186,9 @@ export default function TrialExpiredPaywall({ reason }: TrialExpiredPaywallProps
               <Lock className="h-7 w-7" aria-hidden />
             </span>
             <h1 id="paywall-title" className="mt-5 text-xl font-bold text-white sm:text-2xl">
-              {reason === 'device-trial-used' ? '無料トライアルはご利用いただけません' : '7日間の無料体験が終了しました'}
+              {reason === 'device-trial-used'
+                ? '無料トライアルはご利用いただけません'
+                : '7日間の無料体験が終了しました'}
             </h1>
             {reason === 'device-trial-used' ? (
               <p className="mt-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm font-semibold text-amber-300">
@@ -193,24 +216,38 @@ export default function TrialExpiredPaywall({ reason }: TrialExpiredPaywallProps
           <div className="mt-6 flex gap-3 rounded-xl border border-zinc-800 bg-zinc-950/80 p-4">
             <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-emerald-400" aria-hidden />
             <p className="text-sm leading-relaxed text-zinc-300">
-              あなたの努力の記録はクラウドに安全に保管されています。月額{priceLabel}
-              円プランを有効化してすべての記録と機能（毎日{PAID_DAILY_ENERGY} Energy）をアンロックしましょう
+              あなたの努力の記録はクラウドに安全に保管されています。月額プランを有効化すると、すべての記録と機能（毎日
+              {PAID_DAILY_ENERGY} Energy・最大400）がすぐに再開します。
             </p>
           </div>
 
           <div className="mt-6 space-y-3">
             <button
               type="button"
-              onClick={() => void handleCheckout()}
+              onClick={() => void handleCheckout('math_lab')}
               disabled={busy !== null}
               className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-400 px-4 py-3.5 text-sm font-bold text-slate-950 shadow-[0_0_24px_rgba(34,211,238,0.35)] transition hover:bg-cyan-300 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {busy === 'checkout' ? (
+              {busy === 'checkout-math' ? (
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
               ) : (
                 <CreditCard className="h-4 w-4" aria-hidden />
               )}
-              [ クレジットカードで今すぐ再開（月額{priceLabel}円） ]
+              [ クレジットカードで再開する（月額{priceLabel}円） ]
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleCheckout('set')}
+              disabled={busy !== null}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/50 bg-emerald-400/10 px-4 py-3.5 text-sm font-semibold text-emerald-200 transition hover:bg-emerald-400/15 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {busy === 'checkout-set' ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+              ) : (
+                <Layers className="h-4 w-4" aria-hidden />
+              )}
+              [ お得なセットプランで再開（月額{setPriceLabel}円） ]
             </button>
 
             <button
@@ -224,7 +261,7 @@ export default function TrialExpiredPaywall({ reason }: TrialExpiredPaywallProps
               ) : (
                 <Share2 className="h-4 w-4" aria-hidden />
               )}
-              [ 保護者へ決済リンクを共有する (LINE / URLコピー) ]
+              [ 保護者へ決済リンクを共有する ]
             </button>
 
             <div className="grid grid-cols-2 gap-2">
@@ -260,7 +297,10 @@ export default function TrialExpiredPaywall({ reason }: TrialExpiredPaywallProps
           </div>
 
           {notice ? (
-            <p role="status" className={`mt-4 rounded-lg border px-3 py-2 text-xs leading-relaxed ${noticeClass}`}>
+            <p
+              role="status"
+              className={`mt-4 rounded-lg border px-3 py-2 text-xs leading-relaxed ${noticeClass}`}
+            >
               {notice.text}
             </p>
           ) : null}

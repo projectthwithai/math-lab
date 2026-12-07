@@ -1,41 +1,50 @@
 // ==========================================
 // Apex Suite: Math Lab - Billing client helpers
 // ==========================================
-// 決済 URL の取得と、保護者への共有（Web Share / LINE / クリップボード）。
+// apex-portal 中央決済への Checkout / 保護者共有。
 
-import { MONTHLY_PRICE_YEN } from '@/lib/engine/subscription';
+import {
+  buildApexCheckoutUrl,
+  type ApexCheckoutPlan,
+} from '@/lib/billing/apexPortal';
+import { MONTHLY_PRICE_YEN, SET_PRICE_YEN } from '@/lib/engine/subscription';
+import { useCloudSyncStore } from '@/lib/store/cloudSyncStore';
+import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 
 export type CheckoutUrlResult =
   | { ok: true; url: string }
-  | { ok: false; reason: 'not_configured' | 'unauthorized' | 'error'; message: string };
+  | { ok: false; reason: 'unauthorized' | 'error'; message: string };
 
-/** `/api/billing/checkout` で Stripe Checkout の URL を発行する */
-export async function requestCheckoutUrl(): Promise<CheckoutUrlResult> {
-  try {
-    const response = await fetch('/api/billing/checkout', { method: 'POST' });
-    const body = (await response.json().catch(() => ({}))) as { url?: string; error?: string; message?: string };
-    if (response.ok && body.url) return { ok: true, url: body.url };
-    if (body.error === 'not_configured') {
-      return { ok: false, reason: 'not_configured', message: body.message ?? '決済システムは現在準備中です。' };
-    }
-    if (body.error === 'unauthorized') {
-      return { ok: false, reason: 'unauthorized', message: body.message ?? 'ログインしてから決済へ進んでください。' };
-    }
-    return { ok: false, reason: 'error', message: body.message ?? '決済ページを開けませんでした。' };
-  } catch {
-    return { ok: false, reason: 'error', message: '通信に失敗しました。ネットワークを確認してください。' };
-  }
+async function resolveAccountEmail(): Promise<string | null> {
+  const cached = useCloudSyncStore.getState().accountEmail?.trim();
+  if (cached) return cached.toLowerCase();
+
+  const supabase = getSupabaseBrowserClient();
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getUser();
+  const email = data.user?.email?.trim().toLowerCase() ?? null;
+  if (email) useCloudSyncStore.getState().setAccountEmail(email);
+  return email;
 }
 
-/** 保護者向けの説明文（決済 URL 付き） */
+/** apex-portal の Stripe Checkout URL（GET リダイレクト）を返す */
+export async function requestCheckoutUrl(
+  plan: ApexCheckoutPlan = 'math_lab'
+): Promise<CheckoutUrlResult> {
+  const email = await resolveAccountEmail();
+  if (!email) {
+    return {
+      ok: false,
+      reason: 'unauthorized',
+      message: 'ログインしてから決済へ進んでください。',
+    };
+  }
+  return { ok: true, url: buildApexCheckoutUrl(plan, email) };
+}
+
+/** 保護者向けの説明文（Math Lab 単体 Checkout URL 付き）。文面は apex-portal 連携の指定どおり */
 export function buildParentShareText(paymentUrl: string): string {
-  return [
-    'Math Lab（理数AI学習OS）の無料体験期間が終了しました。',
-    `続けて学習するには、月額${MONTHLY_PRICE_YEN.toLocaleString('ja-JP')}円のプランが必要です。`,
-    'これまでの学習記録はクラウドに保管されており、お支払い後すぐに再開できます（毎日300 Energy・全機能が利用可能）。',
-    '',
-    `お支払いはこちらから: ${paymentUrl}`,
-  ].join('\n');
+  return `【Math Lab】7日間の無料体験が終わったよ！解法ノートや問題集ファイルが保存されているから、月額プランを有効化して継続したいです！ここから決済をお願いします👉 ${paymentUrl}`;
 }
 
 export function buildLineShareUrl(text: string): string {
@@ -63,3 +72,5 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     }
   }
 }
+
+export { MONTHLY_PRICE_YEN, SET_PRICE_YEN };
