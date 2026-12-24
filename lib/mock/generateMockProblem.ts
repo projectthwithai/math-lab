@@ -14,6 +14,7 @@
 // （θ, π, °, ², √, ・ 等）とASCII表記（^, /, ()）のみで数式を表現する。
 
 import type { GeneratedProblem, SolutionPattern, Subject } from '@/types/mathLab';
+import { SYMMETRIC_RATIONALIZATION_CALC } from '@/lib/engine/calcLogicFragments';
 import { regenerateProblemLocally } from '@/lib/engine/localRegenerator';
 import { ensureProblemHasCorrectAnswer } from '@/lib/engine/correctAnswer';
 import { getUnitById } from '@/data/unitsData';
@@ -234,23 +235,8 @@ function buildBlueprint(patternKey: PatternKey, difficulty: number, unitTitle: s
           b: { min: 2, max: 6, step: 1 },
         },
         templateText:
-          'x = (√{{a}}+√{{b}})/(√{{a}}-√{{b}}), y = (√{{a}}-√{{b}})/(√{{a}}+√{{b}}) のとき、x² + y² の値を求めよ。',
-        calcLogicJS: `
-          let a = vars.a, b = vars.b;
-          if (a < b) { const t = a; a = b; b = t; }
-          if (a === b) a = b + 1;
-          const sum = (2 * (a + b)) / (a - b);
-          const answer = String(Math.round(Math.pow((2 * (a + b)) / (a - b), 2) - 2));
-          return {
-            vars: { a, b },
-            correctAnswer: answer,
-            explanationSteps: [
-              '分母を有理化すると xy = 1（互いに逆数）。',
-              'x+y = 2(a+b)/(a-b) = ' + sum + '。',
-              'x+y = ' + sum + ', xy = 1 ⇒ x²+y² = ' + sum + '² - 2(1) = ' + answer + '。',
-            ],
-          };
-        `,
+          '$x = \\dfrac{\\sqrt{{{a}}}+\\sqrt{{{b}}}}{\\sqrt{{{a}}}-\\sqrt{{{b}}}},\\ y = \\dfrac{\\sqrt{{{a}}}-\\sqrt{{{b}}}}{\\sqrt{{{a}}}+\\sqrt{{{b}}}}$ のとき、$x^2 + y^2$ の値を求めよ。',
+        calcLogicJS: SYMMETRIC_RATIONALIZATION_CALC,
         hints: [
           'まず x+y と xy を有理化して求める。',
           'xy=1 になることを確認する。',

@@ -23,13 +23,7 @@ interface AISolutionChatProps {
 }
 
 export default function AISolutionChat({ problem }: AISolutionChatProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'ai',
-      content: '別解や途中の方針を書いてください。論理の飛躍や反例がないかを一緒に検証します。',
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
   const [isSending, setIsSending] = useState(false);
 
@@ -68,6 +62,9 @@ export default function AISolutionChat({ problem }: AISolutionChatProps) {
   return (
     <div className="flex h-full flex-col gap-3">
       <div className="flex-1 space-y-3 overflow-y-auto rounded-xl surface-card p-3">
+        {messages.length === 0 && !isSending ? (
+          <p className="text-[11px] text-slate-500 dark:text-zinc-500">別解・手順について質問を入力してください。</p>
+        ) : null}
         {messages.map((message) => (
           <div
             key={message.id}
@@ -96,7 +93,7 @@ export default function AISolutionChat({ problem }: AISolutionChatProps) {
         {isSending && (
           <p className="flex items-center gap-1.5 text-[11px] text-cyan-300">
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            別解の論理を検証しています...
+            応答を生成しています。
           </p>
         )}
       </div>
@@ -110,7 +107,7 @@ export default function AISolutionChat({ problem }: AISolutionChatProps) {
             if (event.key === 'Enter') void handleSend();
           }}
           disabled={isSending}
-          placeholder="この別解でも解ける？ 途中方針を書いて検証してもらおう"
+          placeholder="質問を入力"
           className="flex-1 rounded-lg surface-input px-3 py-2 text-xs text-slate-900 placeholder:text-slate-500 focus:border-cyan-400/60 focus:outline-none disabled:opacity-50 dark:text-white"
         />
         <button

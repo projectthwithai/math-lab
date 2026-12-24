@@ -6,11 +6,11 @@
 
 import { useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { CheckCircle2, XCircle, X, Share2 } from 'lucide-react';
+import { CheckCircle2, ChevronDown, X, Share2, XCircle } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
 import KaTeXText from '@/components/workspace/KaTeXText';
-import type { MockExamReport } from '@/lib/engine/mockExam';
+import type { MockExamAttainment, MockExamReport } from '@/lib/engine/mockExam';
 import { formatExamClock } from '@/lib/engine/mockExam';
 import { formatCorrectAnswerForDisplay } from '@/lib/engine/correctAnswer';
 
@@ -19,12 +19,11 @@ interface MockReportModalProps {
   onClose: () => void;
 }
 
-const GRADE_TONE: Record<MockExamReport['grade'], string> = {
-  A: 'text-emerald-300 border-emerald-400/40 bg-emerald-400/10',
-  B: 'text-cyan-300 border-cyan-400/40 bg-cyan-400/10',
-  C: 'text-amber-300 border-amber-400/40 bg-amber-400/10',
-  D: 'text-orange-300 border-orange-400/40 bg-orange-400/10',
-  E: 'text-rose-300 border-rose-400/40 bg-rose-400/10',
+const ATTAINMENT_TONE: Record<MockExamAttainment, string> = {
+  S: 'text-emerald-300 border-emerald-400/40 bg-emerald-400/10',
+  A: 'text-cyan-300 border-cyan-400/40 bg-cyan-400/10',
+  B: 'text-amber-300 border-amber-400/40 bg-amber-400/10',
+  C: 'text-orange-300 border-orange-400/40 bg-orange-400/10',
 };
 
 function renderReportImage(report: MockExamReport): Promise<Blob> {
@@ -46,27 +45,31 @@ function renderReportImage(report: MockExamReport): Promise<Blob> {
   ctx.fillText('Math Lab 全国統一 AI実践模試', 88, 130);
 
   ctx.fillStyle = '#f8fafc';
-  ctx.font = '700 64px "Noto Sans JP", sans-serif';
-  ctx.fillText(`偏差値 ${report.deviation.toFixed(1)}`, 88, 230);
+  ctx.font = '700 52px "Noto Sans JP", sans-serif';
+  ctx.fillText(`正答率 ${report.accuracyPercent}%`, 88, 220);
 
   ctx.fillStyle = '#67e8f9';
-  ctx.font = '600 36px "Noto Sans JP", sans-serif';
-  ctx.fillText(`${report.grade}判定  ${report.gradeLabel}`, 88, 290);
+  ctx.font = '600 32px "Noto Sans JP", sans-serif';
+  ctx.fillText(
+    `${report.correctCount}/${report.totalCount}問正解　到達評価 ${report.attainment}`,
+    88,
+    280
+  );
 
   ctx.fillStyle = '#cbd5e1';
   ctx.font = '400 26px "Noto Sans JP", sans-serif';
   ctx.fillText(
-    `正答 ${report.correctCount}/${report.totalCount}　所要 ${formatExamClock(report.elapsedSeconds)} / ${formatExamClock(report.timeLimitSeconds)}`,
+    `所要 ${formatExamClock(report.elapsedSeconds)} / 適正 ${formatExamClock(report.timeLimitSeconds)}　★${report.difficulty}帯`,
     88,
-    350
+    330
   );
 
   ctx.fillStyle = '#e2e8f0';
   ctx.font = '600 28px "Noto Sans JP", sans-serif';
-  ctx.fillText('大問別正否', 88, 430);
+  ctx.fillText('大問別正否', 88, 410);
 
   report.questions.forEach((item, index) => {
-    const y = 480 + index * 72;
+    const y = 460 + index * 72;
     ctx.fillStyle = item.isCorrect ? '#34d399' : '#fb7185';
     ctx.font = '600 24px "Noto Sans JP", sans-serif';
     ctx.fillText(item.isCorrect ? '○' : '×', 88, y);
@@ -76,12 +79,15 @@ function renderReportImage(report: MockExamReport): Promise<Blob> {
     ctx.fillText(label.slice(0, 28), 130, y);
   });
 
-  const weakStart = 480 + report.questions.length * 72 + 40;
+  const weakStart = 460 + report.questions.length * 72 + 40;
   ctx.fillStyle = '#e2e8f0';
   ctx.font = '600 28px "Noto Sans JP", sans-serif';
   ctx.fillText('弱点パターン', 88, weakStart);
 
-  const weaknesses = report.weakPatterns.length > 0 ? report.weakPatterns : [{ title: 'なし', unit: '-', advice: '今回の範囲は安定しています。' }];
+  const weaknesses =
+    report.weakPatterns.length > 0
+      ? report.weakPatterns
+      : [{ title: 'なし', unit: '-', advice: '今回の範囲は安定しています。' }];
   weaknesses.slice(0, 3).forEach((item, index) => {
     const y = weakStart + 50 + index * 90;
     ctx.fillStyle = '#fde68a';
@@ -107,9 +113,9 @@ function renderReportImage(report: MockExamReport): Promise<Blob> {
 function reportSummaryText(report: MockExamReport): string {
   const lines = [
     '【Math Lab 全国統一AI実践模試】',
-    `予想偏差値 ${report.deviation.toFixed(1)} / ${report.grade}判定`,
-    report.gradeLabel,
-    `正答 ${report.correctCount}/${report.totalCount}`,
+    `正答率 ${report.accuracyPercent}%（${report.correctCount}/${report.totalCount}問）`,
+    `到達評価 ${report.attainment}（${report.attainmentLabel}）`,
+    `所要 ${formatExamClock(report.elapsedSeconds)} / 適正 ${formatExamClock(report.timeLimitSeconds)}`,
     ...report.questions.map(
       (item) => `第${item.index + 1}問 ${item.problem.unit}: ${item.isCorrect ? '正解' : '不正解'}`
     ),
@@ -124,6 +130,7 @@ export default function MockReportModal({ report, onClose }: MockReportModalProp
   const router = useRouter();
   const sharing = useRef(false);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
 
   const handleParentShare = async () => {
     if (sharing.current) return;
@@ -172,61 +179,95 @@ export default function MockReportModal({ report, onClose }: MockReportModalProp
           className="absolute right-4 top-4 rounded-full p-1.5 text-zinc-400 transition-colors hover:text-zinc-100"
           aria-label="閉じる"
         >
-          <X className="h-5 w-5 text-zinc-400 hover:text-zinc-100" />
+          <X className="h-5 w-5" />
         </button>
 
         <p className="text-[11px] font-bold uppercase tracking-widest text-cyan-500">National AI Mock Exam</p>
         <h2 className="mt-1 text-xl font-semibold tracking-tight text-slate-900 dark:text-white">模試結果レポート</h2>
 
-        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div className="rounded-2xl border border-cyan-400/30 bg-cyan-400/10 p-4">
-            <p className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-300">予想偏差値</p>
-            <p className="mt-1 text-4xl font-bold tracking-tight text-slate-900 dark:text-white">
-              {report.deviation.toFixed(1)}
+            <p className="text-[11px] font-semibold text-cyan-600 dark:text-cyan-300">正答率</p>
+            <p className="mt-1 text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+              {report.accuracyPercent}%
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              {report.correctCount}/{report.totalCount}問正解
             </p>
           </div>
-          <div className={`rounded-2xl border p-4 ${GRADE_TONE[report.grade]}`}>
-            <p className="text-[11px] font-semibold">志望校判定</p>
-            <p className="mt-1 text-4xl font-bold tracking-tight">{report.grade}</p>
-            <p className="mt-1 text-xs">{report.gradeLabel}</p>
+          <div className={`rounded-2xl border p-4 ${ATTAINMENT_TONE[report.attainment]}`}>
+            <p className="text-[11px] font-semibold">到達評価</p>
+            <p className="mt-1 text-4xl font-bold tracking-tight">{report.attainment}</p>
+            <p className="mt-1 text-xs">{report.attainmentLabel}</p>
+          </div>
+          <div className="rounded-2xl border border-slate-300 bg-slate-50 p-4 dark:border-zinc-700 dark:bg-zinc-900/50">
+            <p className="text-[11px] font-semibold text-slate-600 dark:text-zinc-400">所要時間 / 適正制限時間</p>
+            <p className="mt-1 text-lg font-bold text-slate-900 dark:text-white">
+              {formatExamClock(report.elapsedSeconds)}
+              <span className="text-sm font-medium text-slate-500"> / {formatExamClock(report.timeLimitSeconds)}</span>
+            </p>
           </div>
         </div>
 
-        <p className="mt-3 text-xs text-slate-500">
-          正答 {report.correctCount}/{report.totalCount}　所要 {formatExamClock(report.elapsedSeconds)} /{' '}
-          {formatExamClock(report.timeLimitSeconds)}
-        </p>
-
         <section className="mt-5">
           <h3 className="mb-2 text-sm font-semibold text-slate-900 dark:text-white">大問別正否</h3>
+          <p className="mb-2 text-[11px] text-slate-500">行をタップすると問題文・解説・正答を表示します。</p>
           <ol className="space-y-2">
-            {report.questions.map((item) => (
-              <li
-                key={item.problem.id}
-                className="rounded-xl surface-card px-3 py-2.5"
-              >
-                <div className="flex items-start gap-2">
-                  {item.isCorrect ? (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                  ) : (
-                    <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                      第{item.index + 1}問　{item.problem.unit} / {item.problem.title}
-                    </p>
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      解答: {item.userAnswer ? <KaTeXText text={item.userAnswer} /> : '未解答'}
-                      {' ／ 正解: '}
-                      <KaTeXText
-                        text={formatCorrectAnswerForDisplay(item.problem)}
-                        className="inline font-black text-cyan-500 dark:text-cyan-300"
-                      />
-                    </p>
-                  </div>
-                </div>
-              </li>
-            ))}
+            {report.questions.map((item) => {
+              const isExpanded = expandedIndex === item.index;
+              const steps = item.problem.explanation?.stepByStep ?? [];
+              return (
+                <li key={item.problem.id} className="rounded-xl surface-card overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedIndex(isExpanded ? null : item.index)}
+                    className="flex w-full items-start gap-2 px-3 py-2.5 text-left"
+                    aria-expanded={isExpanded}
+                  >
+                    {item.isCorrect ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                    ) : (
+                      <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                        第{item.index + 1}問　{item.problem.unit} / {item.problem.title}
+                      </p>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        解答: {item.userAnswer ? <KaTeXText text={item.userAnswer} className="inline" /> : '未解答'}
+                      </p>
+                    </div>
+                    <ChevronDown
+                      className={`mt-0.5 h-4 w-4 shrink-0 text-slate-400 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                    />
+                  </button>
+                  {isExpanded ? (
+                    <div className="border-t border-slate-200 px-3 py-3 text-[11px] leading-relaxed dark:border-zinc-800">
+                      <p className="font-semibold text-slate-700 dark:text-zinc-300">問題文</p>
+                      <p className="mt-1 text-slate-600 dark:text-zinc-400">
+                        <KaTeXText text={item.problem.questionText} />
+                      </p>
+                      {steps.length > 0 ? (
+                        <>
+                          <p className="mt-3 font-semibold text-slate-700 dark:text-zinc-300">解説ステップ</p>
+                          <ol className="mt-1 list-decimal space-y-1 pl-4 text-slate-600 dark:text-zinc-400">
+                            {steps.map((step, si) => (
+                              <li key={si}>
+                                <KaTeXText text={step} />
+                              </li>
+                            ))}
+                          </ol>
+                        </>
+                      ) : null}
+                      <p className="mt-3 font-semibold text-slate-700 dark:text-zinc-300">正答</p>
+                      <p className="mt-1 font-black text-cyan-600 dark:text-cyan-300">
+                        <KaTeXText text={formatCorrectAnswerForDisplay(item.problem)} />
+                      </p>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ol>
         </section>
 
@@ -265,7 +306,7 @@ export default function MockReportModal({ report, onClose }: MockReportModalProp
           <Share2 className="h-4 w-4" />
           保護者共有レポート
         </button>
-        {shareNotice && <p className="mt-2 text-center text-[11px] text-slate-400">{shareNotice}</p>}
+        {shareNotice ? <p className="mt-2 text-center text-[11px] text-slate-400">{shareNotice}</p> : null}
 
         <div className="mt-4 flex gap-3">
           <button

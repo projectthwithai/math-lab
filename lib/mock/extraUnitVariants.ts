@@ -4,6 +4,7 @@
 // 各単元の「メインテンプレート」に加えて抽選する別パターン。
 // 同じ unitId でも問題文・数値・解法が変わるようにする。
 
+import { SYMMETRIC_RATIONALIZATION_CALC } from '@/lib/engine/calcLogicFragments';
 import type { TemplateBlueprint } from '@/lib/mock/blueprintTypes';
 import { difficultySpan } from '@/lib/mock/blueprintTypes';
 
@@ -40,18 +41,9 @@ const EXTRA_BY_UNIT: Record<string, ExtraFactory> = {
       mathInput(
         '対称式と分母の有理化',
         unit,
-        'x = (√{{a}}+√{{b}})/(√{{a}}-√{{b}}), y = (√{{a}}-√{{b}})/(√{{a}}+√{{b}}) のとき、x² + y² の値を求めよ。',
+        '$x = \\dfrac{\\sqrt{{{a}}}+\\sqrt{{{b}}}}{\\sqrt{{{a}}}-\\sqrt{{{b}}}},\\ y = \\dfrac{\\sqrt{{{a}}}-\\sqrt{{{b}}}}{\\sqrt{{{a}}}+\\sqrt{{{b}}}}$ のとき、$x^2 + y^2$ の値を求めよ。',
         { a: { min: 3, max: 8, step: 1 }, b: { min: 2, max: 6, step: 1 } },
-        `let a = vars.a, b = vars.b;
-         if (a < b) { const t = a; a = b; b = t; }
-         if (a === b) a = b + 1;
-         const sum = (2 * (a + b)) / (a - b);
-         const answer = String(Math.round(Math.pow((2 * (a + b)) / (a - b), 2) - 2));
-         return { vars: { a, b }, correctAnswer: answer,
-           explanationSteps: [
-             '分母を有理化すると xy=1。',
-             'x+y = ' + sum + ', xy = 1 ⇒ x²+y² = ' + sum + '² - 2(1) = ' + answer + '。',
-           ] };`,
+        SYMMETRIC_RATIONALIZATION_CALC,
         ['まず x+y と xy を有理化して求める。', 'xy=1 を確認する。', 'x²+y²=(x+y)²-2xy。'],
         'x²+y²=(x+y)²-2xy',
         '根号を展開したまま計算して対称式に持ち込まない。'

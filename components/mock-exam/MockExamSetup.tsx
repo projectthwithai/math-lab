@@ -13,7 +13,9 @@ import { UNITS_DATA, UNIT_CATEGORIES, getUnitsBySubject, type UnitCategory } fro
 import type { Subject } from '@/types/mathLab';
 import { DIFFICULTY_STAR_META } from '@/lib/engine/difficultyScale';
 import {
+  MINUTES_PER_QUESTION,
   MOCK_EXAM_DEFAULTS,
+  recommendedExamMinutes,
   saveMockExamConfig,
   type MockExamDifficultyPreset,
   type MockExamStyle,
@@ -25,7 +27,6 @@ const DIFFICULTY_OPTIONS = DIFFICULTY_STAR_META.map((meta) => ({
   hint: meta.hint,
 }));
 
-const TIME_OPTIONS = [30, 60, 90];
 const COUNT_OPTIONS = [3, 5, 10];
 const STYLE_OPTIONS: Array<{ id: MockExamStyle; label: string }> = [
   { id: 'common_test', label: '共通テスト型（誘導・選択）' },
@@ -44,8 +45,10 @@ export default function MockExamSetup() {
   const mathIds = useMemo(() => getUnitsBySubject('math').map((unit) => unit.id), []);
   const [selectedUnitIds, setSelectedUnitIds] = useState<string[]>(mathIds);
   const [difficulty, setDifficulty] = useState<MockExamDifficultyPreset>(MOCK_EXAM_DEFAULTS.difficulty);
-  const [minutes, setMinutes] = useState(MOCK_EXAM_DEFAULTS.minutes);
   const [questionCount, setQuestionCount] = useState(MOCK_EXAM_DEFAULTS.questionCount);
+  const [manualMinutes, setManualMinutes] = useState<number | null>(null);
+  const recommendedMinutes = recommendedExamMinutes(difficulty, questionCount);
+  const minutes = manualMinutes ?? recommendedMinutes;
   const [style, setStyle] = useState<MockExamStyle>(MOCK_EXAM_DEFAULTS.style);
 
   const toggleUnit = (unitId: string) => {
@@ -192,21 +195,32 @@ export default function MockExamSetup() {
           </fieldset>
           <fieldset>
             <legend className="mb-2 text-[11px] font-bold text-slate-500">制限時間</legend>
-            <div className="flex flex-wrap gap-2">
-              {TIME_OPTIONS.map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => setMinutes(value)}
-                  className={`rounded-full border px-3 py-1.5 text-xs font-semibold ${
-                    minutes === value
-                      ? 'border-cyan-400/50 bg-cyan-400/10 text-cyan-300'
-                      : 'border-slate-300 text-slate-600 dark:border-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  {value}分
-                </button>
-              ))}
+            <p className="mb-2 text-[11px] leading-relaxed text-slate-500">
+              適正は ★{difficulty} が1問{MINUTES_PER_QUESTION[difficulty]}分 × {questionCount}問 = {recommendedMinutes}分
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200">
+                分数
+                <input
+                  type="number"
+                  min={1}
+                  max={180}
+                  value={minutes}
+                  onChange={(event) => {
+                    const next = Number(event.target.value);
+                    if (!Number.isFinite(next)) return;
+                    setManualMinutes(Math.min(180, Math.max(1, Math.round(next))));
+                  }}
+                  className="w-20 rounded-lg border border-slate-300 bg-transparent px-2 py-1.5 text-xs dark:border-slate-700"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => setManualMinutes(null)}
+                className="rounded-full border border-cyan-400/50 px-3 py-1.5 text-xs font-semibold text-cyan-300"
+              >
+                適正時間に戻す
+              </button>
             </div>
             <p className="mb-2 mt-4 text-[11px] font-bold text-slate-500">問題数</p>
             <div className="flex flex-wrap gap-2">

@@ -1,7 +1,7 @@
 // ==========================================
 // Apex Suite: Math Lab - 全国統一 AI実践模試
 // ==========================================
-// 設定・共通テスト型への整形・偏差値判定。
+// 設定・共通テスト型への整形・正答率と到達評価。
 // 本番の出題は `app/api/mock-exam` が Gemini 直通で生成し、
 // 本モジュールの `buildMockExamProblems` は通信エラー時の高校レベルフォールバック。
 
@@ -16,9 +16,27 @@ export type MockExamStyle = 'common_test' | 'descriptive' | 'mixed';
 
 export const MOCK_EXAM_STORAGE_KEY = 'math-lab.mock-exam.config';
 
+/** ★帯ごとの1問あたり適正時間（分） */
+export const MINUTES_PER_QUESTION: Record<MockExamDifficultyPreset, number> = {
+  1: 2,
+  2: 3,
+  3: 5,
+  4: 8,
+  5: 12,
+};
+
+export function recommendedExamMinutes(
+  difficulty: MockExamDifficultyPreset,
+  questionCount: number
+): number {
+  const per = MINUTES_PER_QUESTION[difficulty] ?? MINUTES_PER_QUESTION[2];
+  const count = Math.min(12, Math.max(1, Math.round(questionCount) || 1));
+  return per * count;
+}
+
 export const MOCK_EXAM_DEFAULTS = {
   difficulty: 2 as MockExamDifficultyPreset,
-  minutes: 60,
+  minutes: recommendedExamMinutes(2, 5),
   questionCount: 5,
   style: 'common_test' as MockExamStyle,
 };
@@ -40,12 +58,13 @@ export interface MockExamQuestionResult {
   isCorrect: boolean;
 }
 
-export type MockExamGrade = 'A' | 'B' | 'C' | 'D' | 'E';
+export type MockExamAttainment = 'S' | 'A' | 'B' | 'C';
 
 export interface MockExamReport {
-  deviation: number;
-  grade: MockExamGrade;
-  gradeLabel: string;
+  accuracyPercent: number;
+  attainment: MockExamAttainment;
+  attainmentLabel: string;
+  difficulty: MockExamDifficultyPreset;
   correctCount: number;
   totalCount: number;
   elapsedSeconds: number;
@@ -134,8 +153,39 @@ function formatChoiceValue(value: string | number): string {
   return cleanLatexFormula(value);
 }
 
-/** 共通テスト型: 正解を含む4択に整形する */
+const DESCRIPTIVE_ASK = /述べよ|示せ|証明せよ|説明せよ|論じよ|答えよ/;
+
+/** 記述・証明を、数値の当てずっぽう4択にしない */
+function descriptiveChoiceProblem(problem: GeneratedProblem): GeneratedProblem {
+  const text = problem.questionText;
+  if (/対偶/.test(text)) {
+    const proposition = text
+      .replace(/次の命題の対偶を述べよ。?/g, '')
+      .replace(/対偶を述べよ。?/g, '')
+      .replace(/対偶を示せ。?/g, '')
+      .trim();
+    const stored = formatChoiceValue(problem.correctAnswer);
+    const answer = stored === '偽' ? '偽' : '真';
+    return cleanGeneratedProblem({
+      ...problem,
+      format: 'choice',
+      questionText: `次の命題の対偶の真偽を判定せよ。\n\n${proposition || text}`,
+      choices: ['真', '偽'],
+      correctAnswer: answer,
+    });
+  }
+  return cleanGeneratedProblem({
+    ...problem,
+    format: problem.format === 'choice' ? 'descriptive' : problem.format,
+    choices: undefined,
+  });
+}
+
+/** 共通テスト型: 正解を含む4択に整形する。記述・証明は数値4択にしない */
 export function toCommonTestProblem(problem: GeneratedProblem): GeneratedProblem {
+  if (DESCRIPTIVE_ASK.test(problem.questionText)) {
+    return descriptiveChoiceProblem(problem);
+  }
   const correct = formatChoiceValue(problem.correctAnswer);
   const numeric = typeof problem.correctAnswer === 'number' ? problem.correctAnswer : Number(correct);
   let options: string[];
@@ -223,12 +273,15 @@ export function buildMockExamProblems(config: MockExamConfig): GeneratedProblem[
   return problems;
 }
 
-function gradeFromDeviation(deviation: number): { grade: MockExamGrade; gradeLabel: string } {
-  if (deviation >= 70) return { grade: 'A', gradeLabel: 'A判定（難関大合格圏）' };
-  if (deviation >= 62) return { grade: 'B', gradeLabel: 'B判定（志望校チャレンジ可）' };
-  if (deviation >= 54) return { grade: 'C', gradeLabel: 'C判定（標準ライン）' };
-  if (deviation >= 46) return { grade: 'D', gradeLabel: 'D判定（要補強）' };
-  return { grade: 'E', gradeLabel: 'E判定（基礎から徹底）' };
+function attainmentFromRate(rate: number, difficulty: MockExamDifficultyPreset): {
+  attainment: MockExamAttainment;
+  attainmentLabel: string;
+} {
+  const band = `★${difficulty}帯`;
+  if (rate >= 0.9) return { attainment: 'S', attainmentLabel: `${band}に対する評価: S` };
+  if (rate >= 0.7) return { attainment: 'A', attainmentLabel: `${band}に対する評価: A` };
+  if (rate >= 0.5) return { attainment: 'B', attainmentLabel: `${band}に対する評価: B` };
+  return { attainment: 'C', attainmentLabel: `${band}に対する評価: C` };
 }
 
 export function buildMockExamReport(params: {
@@ -251,10 +304,8 @@ export function buildMockExamReport(params: {
   const correctCount = questions.filter((item) => item.isCorrect).length;
   const totalCount = questions.length || 1;
   const rate = correctCount / totalCount;
-  const jitter = ((correctCount * 7 + totalCount * 13) % 9) / 10;
-  const difficultyBoost = (difficultyPresetToNumber(params.difficulty) - 3) * 1.8;
-  const deviation = Math.round((38 + rate * 40 + difficultyBoost + jitter) * 10) / 10;
-  const { grade, gradeLabel } = gradeFromDeviation(deviation);
+  const accuracyPercent = Math.round(rate * 100);
+  const { attainment, attainmentLabel } = attainmentFromRate(rate, params.difficulty);
 
   const weakPatterns = questions
     .filter((item) => !item.isCorrect)
@@ -268,9 +319,10 @@ export function buildMockExamReport(params: {
     }));
 
   return {
-    deviation,
-    grade,
-    gradeLabel,
+    accuracyPercent,
+    attainment,
+    attainmentLabel,
+    difficulty: params.difficulty,
     correctCount,
     totalCount: questions.length,
     elapsedSeconds: params.elapsedSeconds,

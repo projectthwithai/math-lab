@@ -6,6 +6,7 @@
 // - standard (★4-7): 文字定数や場合分けを含む標準入試
 // - hard (★8-10): 難関大二次・融合問題。解説は論理展開を詳細に出す
 
+import { SYMMETRIC_RATIONALIZATION_CALC } from '@/lib/engine/calcLogicFragments';
 import { buildRemainingExamBlueprint } from '@/lib/mock/remainingExamBlueprints';
 import type { PatternKey, TemplateBlueprint } from '@/lib/mock/blueprintTypes';
 import { difficultySpan, type DifficultyTier } from '@/lib/mock/blueprintTypes';
@@ -106,22 +107,7 @@ function numbersByTier(tier: DifficultyTier, difficulty: number): TemplateBluepr
       },
       templateText:
         '$x = \\dfrac{\\sqrt{{{a}}}+\\sqrt{{{b}}}}{\\sqrt{{{a}}}-\\sqrt{{{b}}}},\\ y = \\dfrac{\\sqrt{{{a}}}-\\sqrt{{{b}}}}{\\sqrt{{{a}}}+\\sqrt{{{b}}}}$ のとき、$x^2 + y^2$ の値を求めよ。',
-      calcLogicJS: `
-        let a = vars.a, b = vars.b;
-        if (a < b) { const t = a; a = b; b = t; }
-        if (a === b) a = b + 1;
-        const sum = (2 * (a + b)) / (a - b);
-        const answer = String(Math.round(Math.pow((2 * (a + b)) / (a - b), 2) - 2));
-        return {
-          vars: { a, b },
-          correctAnswer: answer,
-          explanationSteps: [
-            '分母を有理化すると $xy = 1$（$x$ と $y$ は互いに逆数）。',
-            '$x+y = \\\\dfrac{2(' + a + '+' + b + ')}{' + a + '-' + b + '} = ' + sum + '$。',
-            '$x+y = ' + sum + ',\\ xy = 1 \\\\Rightarrow x^2+y^2 = ' + sum + '^2 - 2(1) = ' + answer + '$。',
-          ],
-        };
-      `,
+      calcLogicJS: SYMMETRIC_RATIONALIZATION_CALC,
       hints: [
         'まず $x+y$ と $xy$ を、有理化して求める。',
         '$xy=1$ になることを確認する。',

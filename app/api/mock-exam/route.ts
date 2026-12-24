@@ -74,6 +74,7 @@ async function generateViaLlm(config: MockExamConfig, userEmail?: string): Promi
           subject: 'math | physics | chemistry',
           format: 'input | choice | descriptive',
           questionText: 'string（完成した問題文。中学の展開ドリルは禁止）',
+          verificationCalc: 'string（correctAnswer 確定前の必須検算式。correctAnswer と一致すること）',
           correctAnswer: 'string | number',
           variables: '{ [name]: { min: number, max: number, step: number } }',
           templateText: 'string (プレースホルダーは {{varName}} 形式)',

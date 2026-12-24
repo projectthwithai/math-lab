@@ -167,6 +167,7 @@ async function generateViaLlm(
       variables: '{ [name]: { min: number, max: number, step: number } }',
       templateText: 'string (プレースホルダーは {{varName}} 形式)',
       calcLogicJS: 'string (function body)',
+      verificationCalc: 'string (correctAnswer を確定する直前に必須の手計算検算メモ)',
       hints: '[string, string, string]（途中の着眼を $...$ 可）',
       keyFormula: 'string（$...$ の LaTeX）',
       commonMistakes: 'string',

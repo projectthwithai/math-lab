@@ -17,6 +17,12 @@ export const LATEX_EXPLANATION_RULES =
   'stepByStep は途中式を省略せず、各行が独立して読める美しい導出にする。' +
   'keyFormula は1行の中核公式を LaTeX で書く。逆算思考（ゴール→使う公式→不足条件）が読み取れること。';
 
+export const VERIFICATION_CALC_RULES =
+  '【正答の検算（必須）】JSON に verificationCalc を必ず含める。correctAnswer を書く直前に、手計算レベルで答えを導く検算式・途中式を短い日本語と $...$ で記述する。' +
+  'verificationCalc と correctAnswer / calcLogicJS の結果が一致しない出力は禁止。' +
+  '「述べよ」「証明せよ」と問題文に書く場合は format を descriptive にし、数値だけの当てずっぽう4択にしてはならない。' +
+  '命題・対偶は真偽判定または対偶命題の4択にする。不可能な設問・計算ミス・問題と解答の不整合は絶対に返さない。';
+
 export const TEMPLATE_PLACEHOLDER_RULES =
   '【テンプレート置換の厳守事項】templateText のプレースホルダーは {{varName}} 形式で、' +
   '値は数値または文字列のみ。{{a}}{{b}} のように変数を並べて文字列連結（2と2が22になる等）させてはならない。' +
@@ -116,12 +122,14 @@ export function buildExamVariantSystemPrompt(patternName: string, strategyText: 
     JUNIOR_HIGH_BAN +
     LATEX_EXPLANATION_RULES +
     TEMPLATE_PLACEHOLDER_RULES +
+    VERIFICATION_CALC_RULES +
     VISUAL_TYPE_PROMPT_RULES +
     '会話文・日常記録への着せ替えは禁止。テーマそのものを変えること。' +
     '出力は必ずJSON形式のみとし、余計な説明文を含めないでください。' +
     '再利用可能なテンプレート（変数の範囲・計算ロジックJS・テンプレート文）を生成してください。' +
     'calcLogicJSはJavaScriptの関数本体の文字列で、引数varsを受け取り、' +
     '{ vars: object, correctAnswer: string | number, explanationSteps?: string[] } を返す。' +
+    'verificationCalc は correctAnswer の直前に必ず書く検算メモ（string）。' +
     'correctAnswer は空文字・未定義・null 禁止。' +
     'themeLabel は受験生向けの短いテーマ名（例: 階乗不等式、整数の倍数、漸化式の一般項、平面分割）。' +
     'camouflageStyle は使わない。'
@@ -157,11 +165,14 @@ export function buildProblemSystemPrompt(options: {
     JUNIOR_HIGH_BAN +
     LATEX_EXPLANATION_RULES +
     TEMPLATE_PLACEHOLDER_RULES +
+    VERIFICATION_CALC_RULES +
     '出力は必ずJSON形式のみとし、余計な説明文を含めないでください。' +
     '再利用可能なテンプレート（変数の範囲・計算ロジックJS・テンプレート文）を生成してください。' +
     'calcLogicJSはJavaScriptの関数本体の文字列で、引数varsを受け取り、' +
     '{ vars: object, correctAnswer: string | number, explanationSteps?: string[] } を返してください。' +
+    'verificationCalc は correctAnswer の直前に必ず書く検算メモ（string）。' +
     'correctAnswer は空文字・未定義・null 禁止。入力問題は必ず具体的な数値、または完全に求めた式（例: $x=\\pm 2$）を返す。' +
+    '無理式の対称式 $(x+y)^2-2xy$ では Math.round で端数を潰さず、分数なら n/d 形式で返す。' +
     '例: $x=\\frac{\\sqrt{a}+\\sqrt{b}}{\\sqrt{a}-\\sqrt{b}}$ と逆数の y について $x^2+y^2$ を問うなら、a,b は具体整数にし、correctAnswer は (2(a+b)/(a-b))^2-2 を四捨五入した整数（a=6,b=5 なら 482、a=3,b=2 なら 98）。固定値 98 を使い回さない。' +
     'explanationSteps の各要素にも $...$ の途中式を含める。' +
     '2次関数・一次関数・三角関数のグラフ問題では、クライアント側SVG描画のため vars に係数を必ず含める。' +

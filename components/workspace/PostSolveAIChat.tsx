@@ -44,14 +44,7 @@ export default function PostSolveAIChat({
   const [isOpen, setIsOpen] = useState(true);
   const [draft, setDraft] = useState('');
   const [isSending, setIsSending] = useState(false);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'ai',
-      content:
-        '解説のどの行でも聞いてください。問題文・あなたの答え・公式解説・自分流メモを踏まえて、かみ砕いて説明します。',
-    },
-  ]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
 
   const hasCustomNote = customNote.trim().length > 0;
   const context = useMemo(
@@ -154,6 +147,11 @@ export default function PostSolveAIChat({
               </div>
 
               <div className="max-h-56 space-y-3 overflow-y-auto rounded-xl surface-card p-3">
+                {messages.length === 0 && !isSending ? (
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-500">
+                    質問を入力するか、上のクイックボタンを選んでください。
+                  </p>
+                ) : null}
                 {messages.map((message) => (
                   <div
                     key={message.id}
@@ -186,7 +184,7 @@ export default function PostSolveAIChat({
                 {isSending && (
                   <p className="flex items-center gap-1.5 text-[11px] text-cyan-500 dark:text-cyan-300">
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    専属ガイドが解説とメモを踏まえて考えています...
+                    応答を生成しています。
                   </p>
                 )}
               </div>
@@ -200,7 +198,7 @@ export default function PostSolveAIChat({
                     if (event.key === 'Enter') void handleSend();
                   }}
                   disabled={isSending}
-                  placeholder="この行の変形がわからない、など自由に質問"
+                  placeholder="質問を入力"
                   className="flex-1 rounded-lg surface-input px-3 py-2 text-xs text-slate-900 placeholder:text-slate-500 focus:border-cyan-400/60 focus:outline-none disabled:opacity-50 dark:text-white"
                 />
                 <button

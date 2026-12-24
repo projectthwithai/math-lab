@@ -16,43 +16,38 @@ export function buildAskSolutionTutorMockReply(params: AskSolutionTutorMockParam
   const question = params.userQuestion.trim();
   const firstStep = params.stepByStep.find((step) => step.trim()) ?? '公式解説の最初の変形';
   const answer = String(params.correctAnswer || '').trim() || '解説の最終結果';
-  const own = params.userAnswer.trim() || '（未入力）';
   const note = params.customNote?.trim() ?? '';
 
   if (question.includes('解法メモ') || question.includes('考え方で合って')) {
     if (!note) {
-      return 'まず自分流のメモを書いてから、「この考え方で合っているか」を聞いてみよう。公式解説の骨格を自分の言葉で1行にするとレビューしやすいよ。';
+      return '自分流のメモを入力したうえで再度お尋ねください。公式解説の骨格を1行で書くと検証しやすくなります。';
     }
     return (
-      `メモの方向は公式解説の「${firstStep}」と重なっているよ。` +
-      '①この問題では筋が通っているか、②数字が変わっても同じ手順で解けるか、③適用条件を一文足すと減点されにくい、の3点で見直してみて。'
+      `結論: メモの方向は公式解説の「${firstStep}」と整合しています。` +
+      '類題でも同じ手順が使えるか、適用条件を一文足すか、符号・定義域を確認してください。'
     );
   }
 
   if (question.includes('別解') || question.includes('他の解') || question.includes('違う方法')) {
     return (
-      `別解もあるけど、まずは公式解説の「${firstStep}」を自分の言葉で言えるようにしよう。` +
-      `その骨格が分かれば、別ルートでも同じ $${answer}$ にたどり着けるよ。`
+      `結論: まず公式解説の「${firstStep}」を踏まえてください。` +
+      `別経路でも最終答え $${answer}$ に一致するか、境界値で検算してください。`
     );
   }
 
   if (question.includes('分かりやすく') || question.includes('わかりやすく') || question.includes('もっと')) {
     return (
-      `かんたんに言うと、この問題は「${firstStep}」がスタート地点。` +
-      `あなたの答えは「${own}」で、目指すゴールは $${answer}$ だよ。` +
-      '途中式を1行ずつ、なぜその変形をしてよいかだけ確認してみて。'
+      `結論: ${firstStep} から順に追ってください。` +
+      '各変形で使った条件が問題文の仮定の範囲内であることを確認してください。'
     );
   }
 
-  if (question.includes('変形') || question.includes('わからない') || question.includes('分からない')) {
-    return (
-      `その変形は、公式解説の「${firstStep}」で許されている操作だよ。` +
-      '条件（定義域・符号・等号が成り立つ理由）がまだ生きているかを先に書いてから次の行へ進もう。'
-    );
+  if (question.includes('変形')) {
+    return `結論: 「${firstStep}」が該当する変形です。${firstStep} の直後に、同値変形の根拠を1行で補足してください。`;
   }
 
   return (
-    `問題の条件と公式解説を突き合わせると、ゴールは $${answer}$。` +
-    `今の答え「${own}」とどこが違うか、解説の各ステップを1行ずつ照合してみよう。`
+    `結論: 正答は $${answer}$ です。` +
+    `公式解説では「${firstStep}」から進めます。不明点は該当行を指定して再度質問してください。`
   );
 }
