@@ -7,6 +7,7 @@
 // 「サブスクリプションの解約・カード変更」（apex-portal Customer Portal）を配置。
 
 import { useEffect, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
 import { BookOpen, Shield, Library, Flame, Zap, Home, Infinity as InfinityIcon, X, ClipboardCheck } from 'lucide-react';
 
@@ -39,6 +40,7 @@ const NAV_TABS: NavTab[] = [
 ];
 
 export default function Navbar() {
+  const pathname = usePathname();
   const { activeTab, onShell, setActiveTab } = useMainTab();
   const streakDays = useUserStore((state) => state.streakDays);
   const lastStreakGrantDateISO = useUserStore((state) => state.lastStreakGrantDateISO);
@@ -76,6 +78,8 @@ export default function Navbar() {
     const timer = window.setTimeout(() => clearStreakCelebration(), 4800);
     return () => window.clearTimeout(timer);
   }, [pendingStreakCelebration, clearStreakCelebration]);
+
+  if (pathname === '/drill' || pathname?.startsWith('/drill/')) return null;
 
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/80 backdrop-blur-md transition-colors duration-300 dark:border-zinc-800/80 dark:bg-black/80">

@@ -49,6 +49,8 @@ export default function BottomNav() {
   const pathname = usePathname();
   const { activeTab, onShell, setActiveTab } = useMainTab();
 
+  if (pathname === '/drill' || pathname?.startsWith('/drill/')) return null;
+
   return (
     <nav
       aria-label="モバイルナビゲーション"
