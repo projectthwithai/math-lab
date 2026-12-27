@@ -5,17 +5,18 @@
 // ==========================================
 
 import { useRef, useState } from 'react';
-import { Loader2, Send } from 'lucide-react';
+import { Loader2, Send, X } from 'lucide-react';
 
 import KaTeXText from '@/components/workspace/KaTeXText';
 
 interface DrillMiniChatProps {
   tagId: string;
   questionText: string;
-  userAnswer: string;
-  correctAnswer: string;
-  stepByStep: string[];
+  userAnswer?: string;
+  correctAnswer?: string;
+  stepByStep?: string[];
   userEmail?: string;
+  onClose?: () => void;
 }
 
 interface ChatMessage {
@@ -35,6 +36,7 @@ export default function DrillMiniChat({
   correctAnswer,
   stepByStep,
   userEmail,
+  onClose,
 }: DrillMiniChatProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [draft, setDraft] = useState('');
@@ -50,6 +52,8 @@ export default function DrillMiniChat({
     setIsSending(false);
     setError(null);
   }
+
+  const showQuickChips = Boolean(correctAnswer?.trim());
 
   const nextId = (prefix: 'u' | 'a') => {
     idSeq.current += 1;
@@ -72,20 +76,22 @@ export default function DrillMiniChat({
       content: item.content.slice(0, MAX_QUESTION_CHARS),
     }));
 
+    const payload: Record<string, unknown> = {
+      tagId,
+      questionText,
+      question: trimmed,
+      history,
+    };
+    if (userEmail) payload.userEmail = userEmail;
+    if (userAnswer?.trim()) payload.userAnswer = userAnswer.trim();
+    if (correctAnswer?.trim()) payload.correctAnswer = correctAnswer.trim();
+    if (stepByStep && stepByStep.length > 0) payload.stepByStep = stepByStep;
+
     try {
       const response = await fetch('/api/drill/explain-chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          tagId,
-          questionText,
-          userAnswer,
-          correctAnswer,
-          stepByStep,
-          question: trimmed,
-          history,
-          userEmail,
-        }),
+        body: JSON.stringify(payload),
       });
       const body = (await response.json().catch(() => ({}))) as { reply?: string; error?: string };
       if (!response.ok || !body.reply) {
@@ -102,22 +108,38 @@ export default function DrillMiniChat({
   };
 
   return (
-    <div className="rounded-2xl border border-zinc-800/80 bg-[#0b0d14] p-3">
-      <div className="mb-2 flex flex-wrap gap-1.5">
-        {QUICK_QUESTIONS.map((chip) => (
+    <div className="flex h-full min-h-0 flex-col rounded-2xl border border-zinc-800/80 bg-[#0b0d14] p-3">
+      <div className="mb-2 flex shrink-0 items-center justify-between gap-2">
+        <p className="text-[11px] font-medium text-zinc-500">質問</p>
+        {onClose ? (
           <button
-            key={chip}
             type="button"
-            disabled={isSending}
-            onClick={() => void handleSend(chip)}
-            className="rounded-full border border-zinc-700/60 bg-[#12141f] px-2 py-0.5 text-[10px] text-zinc-300 transition hover:border-cyan-400/50 hover:text-cyan-200 disabled:opacity-50"
+            onClick={onClose}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-700/60 bg-[#12141f] text-zinc-400 transition hover:border-cyan-400/40 hover:text-zinc-200"
+            aria-label="閉じる"
           >
-            {chip}
+            <X className="h-3.5 w-3.5" />
           </button>
-        ))}
+        ) : null}
       </div>
 
-      <div className="mb-2 max-h-48 space-y-2 overflow-y-auto rounded-xl border border-zinc-700/60 bg-[#12141f] p-2.5">
+      {showQuickChips ? (
+        <div className="mb-2 flex shrink-0 flex-wrap gap-1">
+          {QUICK_QUESTIONS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              disabled={isSending}
+              onClick={() => void handleSend(chip)}
+              className="rounded-full border border-zinc-700/60 bg-[#12141f] px-2 py-0.5 text-[10px] text-zinc-300 transition hover:border-cyan-400/50 hover:text-cyan-200 disabled:opacity-50"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <div className="mb-2 min-h-[7rem] flex-1 space-y-2 overflow-y-auto rounded-xl border border-zinc-700/60 bg-[#12141f] p-2.5">
         {messages.map((message) => (
           <div
             key={message.id}
@@ -136,9 +158,9 @@ export default function DrillMiniChat({
         ) : null}
       </div>
 
-      {error ? <p className="mb-2 text-[11px] text-rose-300/90">{error}</p> : null}
+      {error ? <p className="mb-2 shrink-0 text-[11px] text-rose-300/90">{error}</p> : null}
 
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-2">
         <input
           type="text"
           value={draft}
